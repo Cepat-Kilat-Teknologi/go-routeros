@@ -150,7 +150,7 @@ func TestDecodeJSONBody(t *testing.T) {
 }
 
 func TestSetRequestAuth(t *testing.T) {
-	req, _ := http.NewRequest("GET", "http://example.com", nil)
+	req, _ := http.NewRequest("GET", "http://example.com", http.NoBody)
 	setRequestAuth(req, "admin", "pass")
 	user, pass, ok := req.BasicAuth()
 	assert.True(t, ok)
@@ -159,7 +159,7 @@ func TestSetRequestAuth(t *testing.T) {
 }
 
 func TestSetRequestAuth_Empty(t *testing.T) {
-	req, _ := http.NewRequest("GET", "http://example.com", nil)
+	req, _ := http.NewRequest("GET", "http://example.com", http.NoBody)
 	setRequestAuth(req, "", "")
 	_, _, ok := req.BasicAuth()
 	assert.False(t, ok)
@@ -211,7 +211,7 @@ func TestRetryTLSErrorRequest(t *testing.T) {
 	}))
 	defer server.Close()
 
-	req, err := http.NewRequest("GET", server.URL, nil)
+	req, err := http.NewRequest("GET", server.URL, http.NoBody)
 	require.NoError(t, err)
 
 	config := requestConfig{
@@ -231,7 +231,7 @@ func TestSendRequest_Success(t *testing.T) {
 	}))
 	defer server.Close()
 
-	req, err := http.NewRequest("GET", server.URL, nil)
+	req, err := http.NewRequest("GET", server.URL, http.NoBody)
 	require.NoError(t, err)
 
 	config := requestConfig{
@@ -256,7 +256,7 @@ func TestSendRequest_TLSRetry(t *testing.T) {
 	// This will cause a TLS handshake failure, triggering retry
 	httpsURL := replaceProtocol(httpServer.URL, "http", "https")
 
-	req, err := http.NewRequest("GET", httpsURL, nil)
+	req, err := http.NewRequest("GET", httpsURL, http.NoBody)
 	require.NoError(t, err)
 
 	config := requestConfig{

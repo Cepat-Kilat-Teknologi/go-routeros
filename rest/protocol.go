@@ -42,6 +42,6 @@ func isHostAvailableOnPort(host, port string) bool {
 	if err != nil {
 		return false
 	}
-	defer closeConnection(conn)
+	closeConnection(conn)
 	return true
 }

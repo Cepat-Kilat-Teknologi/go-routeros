@@ -311,7 +311,7 @@ func (c *Client) Run(ctx context.Context, command string, payload []byte, opts .
 //	result, err := client.Print(ctx, "ip/address")
 //	var addresses []IPAddress
 //	err = rest.Decode(result, &addresses)
-func Decode(src interface{}, dst interface{}) error {
+func Decode(src, dst interface{}) error {
 	// Marshal the untyped response to JSON bytes.
 	b, err := json.Marshal(src)
 	if err != nil {
