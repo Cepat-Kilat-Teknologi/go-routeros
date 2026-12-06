@@ -422,7 +422,7 @@ func (c *Client) Set(ctx context.Context, command string, params map[string]stri
 // Example:
 //
 //	_, err := client.Remove(ctx, "/ip/address", "*1")
-func (c *Client) Remove(ctx context.Context, command string, id string, opts ...RequestOption) (*Reply, error) {
+func (c *Client) Remove(ctx context.Context, command, id string, opts ...RequestOption) (*Reply, error) {
 	return c.execute(ctx, command+"/remove", map[string]string{".id": id}, opts...)
 }
 

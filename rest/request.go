@@ -118,11 +118,11 @@ func setRequestContentType(request *http.Request) {
 
 // newHTTPRequest creates a fully configured HTTP request with context,
 // authentication, and content type headers.
-func newHTTPRequest(ctx context.Context, method, url string, body io.Reader, username, password string) (
+func newHTTPRequest(ctx context.Context, method, rawURL string, body io.Reader, username, password string) (
 	*http.Request, error,
 ) {
 	// Create the request with context for cancellation support.
-	request, err := http.NewRequestWithContext(ctx, method, url, body)
+	request, err := http.NewRequestWithContext(ctx, method, rawURL, body)
 	if err != nil {
 		return nil, err
 	}

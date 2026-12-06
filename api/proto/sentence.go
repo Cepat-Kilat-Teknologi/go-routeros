@@ -41,7 +41,7 @@ func (s *Sentence) Get(key string) (string, bool) {
 //   - Tag words ".tag=value" → returns (".tag", value)
 //   - Commands/replies (e.g., "/login", "!done") → returns (word, "")
 //   - Query words (e.g., "?type=ether") → returns (word, "")
-func ParseWord(word string) (string, string) {
+func ParseWord(word string) (key, value string) {
 	// Attribute word: starts with "=", format is "=key=value"
 	if strings.HasPrefix(word, "=") {
 		word = word[1:]                 // strip leading "="
