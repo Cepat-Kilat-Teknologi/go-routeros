@@ -288,3 +288,57 @@ func TestListen_AlreadyCanceledContext(t *testing.T) {
 	assert.ErrorIs(t, err, context.Canceled)
 	assert.False(t, client.isListening())
 }
+
+func TestListen_SendError(t *testing.T) {
+	srv, client := loggedInClient(t)
+	srv.close()
+
+	_, err := client.Listen(context.Background(), "/log/listen", nil)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "listen send")
+	assert.False(t, client.isListening())
+}
+
+func TestListen_EmptyThenDone_ContextOutlivesCommand(t *testing.T) {
+	srv, client := loggedInClient(t)
+
+	go func() {
+		cmd, _ := srv.readSentence()
+		_ = srv.writeSentence("!empty", ".tag="+cmd.Tag)
+		_ = srv.writeSentence("!done", ".tag="+cmd.Tag)
+	}()
+
+	// A cancelable context that is still live when the command ends.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	l, err := client.Listen(ctx, "/ip/dhcp-server/lease/listen", nil)
+	require.NoError(t, err)
+	assert.Empty(t, collect(t, l))
+	require.NoError(t, l.Err())
+	assert.False(t, client.isListening())
+}
+
+func TestListen_CancelWriteInterrupted(t *testing.T) {
+	srv, client := loggedInClient(t)
+
+	go func() {
+		_, _ = srv.readSentence()
+		// Stop reading, so writing /cancel blocks on net.Pipe.
+	}()
+
+	l, err := client.Listen(context.Background(), "/log/listen", nil)
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(50*time.Millisecond, cancel)
+
+	err = l.Cancel(ctx)
+	require.Error(t, err)
+	assert.ErrorIs(t, err, context.Canceled)
+	assert.Contains(t, err.Error(), "listen cancel")
+
+	// The connection was closed, so the reader ends with a read error.
+	collect(t, l)
+	require.Error(t, l.Err())
+}
