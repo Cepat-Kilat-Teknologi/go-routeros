@@ -90,6 +90,27 @@ client, err := api.Dial("192.168.88.1:9000", "admin", "password")
 - TLS: `8729`
 - Custom port: specify in address (`"host:port"`)
 
+### Dialing with a context
+
+`api.DialContext` takes a context that bounds the TCP/TLS connect and the
+login handshake. `api.Dial` is `DialContext(context.Background(), ...)`.
+
+```go
+ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+defer cancel()
+
+client, err := api.DialContext(ctx, "192.168.88.1", "admin", "password")
+```
+
+### Cancellation
+
+Every method takes a `context.Context`. A deadline is applied to the
+connection, and canceling the context (with or without a deadline) unblocks
+a command that is waiting for the router, returning an error that wraps
+`context.Canceled` or `context.DeadlineExceeded`. After a canceled command
+the connection is in an unknown protocol state, so close the client and dial
+again.
+
 ## Retrieving Data (Print)
 
 ```go

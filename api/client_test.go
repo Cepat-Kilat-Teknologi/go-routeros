@@ -789,3 +789,129 @@ func TestClient_ContextDeadline(t *testing.T) {
 	assert.Len(t, reply.Re, 1)
 	client.Close()
 }
+
+func TestClient_ContextCancel_NoDeadline(t *testing.T) {
+	srv, clientConn := newMockServer(t)
+	defer srv.close()
+
+	go func() {
+		srv.handleLogin()
+		// Read the command but never answer it.
+		_, _ = srv.readSentence()
+	}()
+
+	client := newClientFromConn(clientConn)
+	require.NoError(t, client.login("admin", ""))
+	defer client.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(50*time.Millisecond, cancel)
+
+	start := time.Now()
+	_, err := client.Print(ctx, "/ip/address")
+	require.Error(t, err)
+	assert.ErrorIs(t, err, context.Canceled)
+	assert.Less(t, time.Since(start), 2*time.Second, "cancel should unblock the read")
+}
+
+func TestClient_ContextAlreadyCanceled(t *testing.T) {
+	srv, clientConn := newMockServer(t)
+	defer srv.close()
+
+	go srv.handleLogin()
+
+	client := newClientFromConn(clientConn)
+	require.NoError(t, client.login("admin", ""))
+	defer client.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, err := client.Print(ctx, "/ip/address")
+	assert.ErrorIs(t, err, context.Canceled)
+}
+
+func TestClient_ContextNotCanceled_ConnReusable(t *testing.T) {
+	srv, clientConn := newMockServer(t)
+	defer srv.close()
+
+	go func() {
+		srv.handleLogin()
+		for i := 0; i < 2; i++ {
+			_, _ = srv.readSentence()
+			_ = srv.writeSentence("!re", "=.id=*1")
+			_ = srv.writeSentence("!done")
+		}
+	}()
+
+	client := newClientFromConn(clientConn)
+	require.NoError(t, client.login("admin", ""))
+	defer client.Close()
+
+	for i := 0; i < 2; i++ {
+		ctx, cancel := context.WithCancel(context.Background())
+		reply, err := client.Print(ctx, "/ip/address")
+		cancel()
+		require.NoError(t, err)
+		assert.Len(t, reply.Re, 1)
+	}
+}
+
+func TestDialContext_AlreadyCanceled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, err := DialContext(ctx, "127.0.0.1:1", "admin", "")
+	assert.ErrorIs(t, err, context.Canceled)
+}
+
+func TestDialContext_CancelDuringLogin(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer ln.Close()
+
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		// Read the login sentence and never answer.
+		_, _ = proto.NewReader(conn).ReadSentence()
+		time.Sleep(3 * time.Second)
+	}()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(50*time.Millisecond, cancel)
+
+	start := time.Now()
+	_, err = DialContext(ctx, ln.Addr().String(), "admin", "")
+	require.Error(t, err)
+	assert.ErrorIs(t, err, context.Canceled)
+	assert.Less(t, time.Since(start), 2*time.Second)
+}
+
+func TestClient_ContextCancel_DuringSend(t *testing.T) {
+	srv, clientConn := newMockServer(t)
+	defer srv.close()
+
+	loggedIn := make(chan struct{})
+	go func() {
+		srv.handleLogin()
+		close(loggedIn)
+		// Stop reading: on net.Pipe the client's write now blocks.
+	}()
+
+	client := newClientFromConn(clientConn)
+	require.NoError(t, client.login("admin", ""))
+	<-loggedIn
+	defer client.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(50*time.Millisecond, cancel)
+
+	_, err := client.Print(ctx, "/ip/address")
+	require.Error(t, err)
+	assert.ErrorIs(t, err, context.Canceled)
+	assert.Contains(t, err.Error(), "send")
+}
