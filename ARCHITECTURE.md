@@ -15,7 +15,7 @@ Go 1.26+ · stdlib only · no external dependencies
 
 - **RouterOS v6** → use `api` (REST not available)
 - **RouterOS v7, simple CRUD** → use `rest`
-- **RouterOS v7, advanced** → use `api` (query filtering, future streaming)
+- **RouterOS v7, advanced** → use `api` (query filtering, streaming via `Listen`)
 
 Both packages share design patterns (functional options, typed errors, context
 support): switching between them is straightforward.

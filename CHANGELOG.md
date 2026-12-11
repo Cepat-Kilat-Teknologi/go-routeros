@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `api.Client.Listen` for streaming commands (`/interface/listen`, `/log/listen`, `/interface/monitor-traffic`, ...). Replies arrive on `ListenReply.Chan()`; `Cancel` or canceling the context sends `/cancel` for the command's `.tag`, and the reader waits for both `!done` replies so the connection stays usable. Other commands on the same client return `api.ErrListenActive` while a Listen runs.
+- `example/api/listen`: stream interface changes until Ctrl+C.
+
 - `api.DialContext`: dial and log in with a context; canceling it aborts the connect or the login handshake. `api.Dial` now calls `DialContext(context.Background(), ...)`.
 
 ### Fixed

@@ -249,6 +249,53 @@ for _, re := range reply.Re {
 }
 ```
 
+## Streaming Commands (Listen)
+
+Some commands keep sending replies until they are stopped: `listen` on any
+menu (`/interface/listen`, `/ip/dhcp-server/lease/listen`, `/log/listen`) and
+monitors such as `/interface/monitor-traffic`. `Listen` starts one and returns
+right away; each `!re` reply arrives on a channel.
+
+```go
+l, err := client.Listen(ctx, "/interface/monitor-traffic",
+    map[string]string{"interface": "ether1"},
+    api.WithProplist("rx-bits-per-second", "tx-bits-per-second"),
+)
+if err != nil {
+    log.Fatal(err)
+}
+
+for sen := range l.Chan() {
+    fmt.Println(sen.Map["rx-bits-per-second"], sen.Map["tx-bits-per-second"])
+}
+if err := l.Err(); err != nil {
+    log.Fatal(err)
+}
+```
+
+The command is sent with a `.tag`. To stop it, call `l.Cancel(ctx)` or cancel
+the context given to `Listen`; either sends `/cancel =tag=...`. The channel is
+closed once the router has answered both the command and the `/cancel`, so the
+connection is clean for the next command. The `interrupted` trap that RouterOS
+sends for a canceled command is not reported as an error.
+
+| Method | Description |
+|---|---|
+| `Chan()` | `!re` sentences; closed when the command ends |
+| `Cancel(ctx)` | Send `/cancel` for this command (no-op if already ended or canceled) |
+| `Err()` | After `Chan` is closed: `nil`, `*DeviceError`, `*FatalError` or the connection error |
+| `Done()` | After `Chan` is closed: the final `!done` sentence, or `nil` |
+
+Notes:
+
+- While a Listen runs, other commands on the same `Client` return
+  `api.ErrListenActive`. Use a second `Client` to run commands at the same time.
+- Keep receiving from `Chan` until it is closed. The reader buffers 16
+  sentences and then waits for you; after a cancel, unread sentences are dropped.
+- Listen replies include `=.dead=yes` for items that were removed.
+- If `/cancel` cannot be written, the connection is closed.
+- See [`example/api/listen`](../example/api/listen/main.go) for a full program.
+
 ## Error Handling
 
 The API Protocol has two error types:
@@ -335,6 +382,7 @@ fmt.Printf("Found %d records\n", len(reply.Re))
 | `Set` | `Set(ctx, command, params, ...RequestOption) (*Reply, error)` | `{command}/set` | Update a record |
 | `Remove` | `Remove(ctx, command, id, ...RequestOption) (*Reply, error)` | `{command}/remove` | Delete a record |
 | `Run` | `Run(ctx, command, params, ...RequestOption) (*Reply, error)` | `{command}` | Execute any command |
+| `Listen` | `Listen(ctx, command, params, ...RequestOption) (*ListenReply, error)` | `{command}` + `.tag` | Stream replies until done or canceled |
 
 **Request Options:**
 

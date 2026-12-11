@@ -29,6 +29,7 @@ import (
 	"fmt"
 	"net"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/Cepat-Kilat-Teknologi/go-routeros/api/proto"
@@ -53,6 +54,11 @@ type Client struct {
 	conn   net.Conn      // underlying TCP or TLS connection
 	reader *proto.Reader // reads API sentences from the connection
 	writer *proto.Writer // writes API sentences to the connection
+
+	wmu       sync.Mutex // serializes sentence writes (Listen's Cancel runs on another goroutine)
+	mu        sync.Mutex // guards listening and tagSeq
+	listening bool       // true while a Listen is running on this connection
+	tagSeq    uint64     // last .tag value handed out
 }
 
 // WithTLS enables TLS-encrypted connection on port 8729 (by default).
@@ -306,8 +312,20 @@ func (c *Client) loginLegacy(username, password, challenge string) error {
 // The sentence includes the command word, key-value parameters,
 // proplist filter, and query words.
 func (c *Client) sendCommand(command string, params map[string]string, opts *requestOptions) error {
+	return c.sendTagged(command, params, opts, "")
+}
+
+// sendTagged is sendCommand with an optional .tag word, used by Listen to
+// tell its replies apart from those of the /cancel that stops it.
+func (c *Client) sendTagged(command string, params map[string]string, opts *requestOptions, tag string) error {
+	c.wmu.Lock()
+	defer c.wmu.Unlock()
+
 	c.writer.BeginSentence()
 	c.writer.WriteWord(command)
+	if tag != "" {
+		c.writer.WriteWord(".tag=" + tag)
+	}
 
 	// Write each parameter as an API attribute word (=key=value).
 	for k, v := range params {
@@ -376,6 +394,9 @@ func (c *Client) execute(ctx context.Context, command string, params map[string]
 
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("routeros: %w", err)
+	}
+	if c.isListening() {
+		return nil, ErrListenActive
 	}
 
 	// Apply the context deadline to the TCP connection.
