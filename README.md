@@ -32,7 +32,7 @@ Requires Go 1.26.11 or later (the minimum that includes the fix for [GO-2026-685
 
 - **RouterOS v6** &rarr; Use `api` (REST API is not available in v6)
 - **RouterOS v7, simple CRUD** &rarr; Use `rest` (simpler HTTP-based approach)
-- **RouterOS v7, advanced features** &rarr; Use `api` (more powerful query filtering, future streaming/listen support)
+- **RouterOS v7, advanced features** &rarr; Use `api` (more powerful query filtering, streaming with `Listen`)
 
 Both packages follow the same design patterns (functional options, typed errors, context support), so switching between them is straightforward.
 
@@ -111,11 +111,18 @@ _, err = client.Set(ctx, "/ip/address", map[string]string{
 
 // Remove
 _, err = client.Remove(ctx, "/ip/address", id)
+
+// Listen: stream changes until ctx is canceled
+l, err := client.Listen(ctx, "/interface/listen", nil)
+for sen := range l.Chan() {
+    fmt.Println(sen.Map["name"], sen.Map["running"])
+}
+err = l.Err()
 ```
 
 **Client Options:** `WithTLS`, `WithTLSConfig`, `WithTimeout`
 **Request Options:** `WithProplist`, `WithQuery`
-**Error Types:** `*api.DeviceError` (trap), `*api.FatalError` (fatal)
+**Error Types:** `*api.DeviceError` (trap), `*api.FatalError` (fatal), `api.ErrListenActive`
 **Authentication:** Auto-detects post-6.43 (plaintext) and pre-6.43 (MD5 challenge-response)
 
 ---
