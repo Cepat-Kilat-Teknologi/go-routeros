@@ -890,3 +890,28 @@ func TestDialContext_CancelDuringLogin(t *testing.T) {
 	assert.ErrorIs(t, err, context.Canceled)
 	assert.Less(t, time.Since(start), 2*time.Second)
 }
+
+func TestClient_ContextCancel_DuringSend(t *testing.T) {
+	srv, clientConn := newMockServer(t)
+	defer srv.close()
+
+	loggedIn := make(chan struct{})
+	go func() {
+		srv.handleLogin()
+		close(loggedIn)
+		// Stop reading: on net.Pipe the client's write now blocks.
+	}()
+
+	client := newClientFromConn(clientConn)
+	require.NoError(t, client.login("admin", ""))
+	<-loggedIn
+	defer client.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(50*time.Millisecond, cancel)
+
+	_, err := client.Print(ctx, "/ip/address")
+	require.Error(t, err)
+	assert.ErrorIs(t, err, context.Canceled)
+	assert.Contains(t, err.Error(), "send")
+}
