@@ -15,7 +15,8 @@ type requestOptions struct {
 
 // WithProplist limits which properties are returned in the response.
 // This improves performance by skipping slow-access properties.
-// Sent to the router as a ".proplist=field1,field2" API attribute word.
+// Sent to the router as a "=.proplist=field1,field2" API attribute word.
+// Properties that are not listed are missing from the reply, including ".id".
 //
 // Example:
 //
@@ -62,8 +63,9 @@ func collectRequestOptions(opts ...RequestOption) *requestOptions {
 	return o
 }
 
-// proplistWord builds the ".proplist=field1,field2" API attribute word
-// from a slice of property names.
+// proplistWord builds the "=.proplist=field1,field2" API attribute word
+// from a slice of property names. RouterOS ignores the word without the
+// leading "=" and returns every property.
 func proplistWord(props []string) string {
-	return ".proplist=" + strings.Join(props, ",")
+	return "=.proplist=" + strings.Join(props, ",")
 }

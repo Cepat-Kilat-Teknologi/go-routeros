@@ -149,6 +149,7 @@ func TestClient_Print_WithProplist(t *testing.T) {
 		s, _ := srv.readSentence()
 		assert.Equal(t, "/ip/address/print", s.Word)
 		assert.Equal(t, "address,interface", s.Map[".proplist"])
+		assert.Len(t, s.List, 1, "must be sent as an attribute word (=.proplist=...)")
 
 		srv.writeSentence("!re", "=address=10.0.0.1/24", "=interface=ether1")
 		srv.writeSentence("!done")
