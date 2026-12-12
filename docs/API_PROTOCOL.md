@@ -292,8 +292,13 @@ Notes:
   `api.ErrListenActive`. Use a second `Client` to run commands at the same time.
 - Keep receiving from `Chan` until it is closed. The reader buffers 16
   sentences and then waits for you; after a cancel, unread sentences are dropped.
-- Listen replies include `=.dead=yes` for items that were removed.
+- A removed item arrives as a sentence with only `.id` and `.dead`. With
+  `WithProplist`, list both or the removal arrives as an empty sentence.
+- `Listen` returns once the command is written, not once the router has started
+  it. Changes made right after it returns can be missed.
 - If `/cancel` cannot be written, the connection is closed.
+- A router that is shut down normally ends the command with `!done`, so `Err()`
+  is `nil`. If `Chan` closes and you did not cancel, redial and listen again.
 - See [`example/api/listen`](../example/api/listen/main.go) for a full program.
 
 ## Error Handling

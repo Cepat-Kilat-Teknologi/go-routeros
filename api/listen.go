@@ -47,7 +47,8 @@ type ListenReply struct {
 
 // Listen sends a command that keeps streaming replies, such as
 // "/interface/listen", "/log/listen" or "/interface/monitor-traffic" with
-// "interface=ether1", and returns as soon as the command is written.
+// "interface=ether1", and returns as soon as the command is written. Changes
+// made before the router has started the command are not reported.
 //
 // Each !re reply is delivered on ListenReply.Chan. The channel is closed when
 // the router ends the command (!done), when it is canceled, or when the

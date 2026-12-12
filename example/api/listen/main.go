@@ -24,7 +24,8 @@ func main() {
 	defer stop()
 
 	l, err := client.Listen(ctx, "/interface/listen", nil,
-		api.WithProplist("name", "running", "disabled"),
+		// A removed interface is reported with only .id and .dead.
+		api.WithProplist(".id", ".dead", "name", "running", "disabled"),
 	)
 	if err != nil {
 		log.Fatal(err)
