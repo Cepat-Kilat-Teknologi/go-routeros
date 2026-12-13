@@ -110,6 +110,10 @@ error that wraps `context.Canceled` or `context.DeadlineExceeded`, and the
 client sends `/cancel` for that command in the background. The connection
 stays usable; the rest of the canceled command's replies are dropped.
 
+Canceling does not undo a command. An `add`, `set` or `remove` that the router
+has already started usually still completes, so check the router's state
+before retrying one.
+
 If the context ends halfway through writing a command, the partly written
 sentence would corrupt the stream, so the connection is closed instead. Every
 later call then returns an error wrapping the cause.
