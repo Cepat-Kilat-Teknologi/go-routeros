@@ -9,12 +9,21 @@
 
 Go client library for [MikroTik RouterOS](https://mikrotik.com/). Supports both the **REST API** (RouterOS v7+) and the **API Protocol** (RouterOS v6 & v7). Tested on real hardware with full TLS support.
 
+## Why this library
+
+- **Both RouterOS APIs in one module:** `rest` for the v7 REST API and `api` for the binary API Protocol on v6 and v7, with the same option and error patterns.
+- **Context everywhere:** every call takes a `context.Context`. Canceling it stops the command, and `api.DialContext` also bounds the connect and login.
+- **Streaming with `Listen`:** follow `/interface/listen`, `/log/listen` or `/interface/monitor-traffic` on a channel. `Cancel` sends `/cancel` and waits for the router, so the same connection keeps working.
+- **TLS** on both APIs (8729 and HTTPS), and 100% test coverage.
+
 ## Tested On
 
 | RouterOS | Version | API (8728) | API-SSL (8729) | REST HTTP (80) | REST HTTPS (443) |
 |----------|---------|:----------:|:--------------:|:--------------:|:----------------:|
 | **v7** | 7.15 (stable) | :white_check_mark: | :white_check_mark: | :white_check_mark: | :white_check_mark: |
 | **v6** | 6.49.19 (long-term) | :white_check_mark: | :white_check_mark: | - | - |
+| **v7** | 7.25.3 (CHR, arm64) | :white_check_mark: | :white_check_mark: | - | - |
+| **v6** | 6.49.24 (CHR, x86_64) | :white_check_mark: | - | - | - |
 
 ## Install
 
