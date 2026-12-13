@@ -3,7 +3,8 @@
 [![Go Reference](https://pkg.go.dev/badge/github.com/Cepat-Kilat-Teknologi/go-routeros.svg)](https://pkg.go.dev/github.com/Cepat-Kilat-Teknologi/go-routeros)
 [![Test](https://github.com/Cepat-Kilat-Teknologi/go-routeros/actions/workflows/test.yml/badge.svg)](https://github.com/Cepat-Kilat-Teknologi/go-routeros/actions)
 [![codecov](https://codecov.io/gh/Cepat-Kilat-Teknologi/go-routeros/graph/badge.svg)](https://codecov.io/gh/Cepat-Kilat-Teknologi/go-routeros)
-[![Go Report Card](https://goreportcard.com/badge/github.com/Cepat-Kilat-Teknologi/go-routeros)](https://goreportcard.com/report/github.com/Cepat-Kilat-Teknologi/go-routeros)
+[![Release](https://img.shields.io/github/v/release/Cepat-Kilat-Teknologi/go-routeros)](https://github.com/Cepat-Kilat-Teknologi/go-routeros/releases)
+[![Go version](https://img.shields.io/github/go-mod/go-version/Cepat-Kilat-Teknologi/go-routeros)](go.mod)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
 Go client library for [MikroTik RouterOS](https://mikrotik.com/). Supports both the **REST API** (RouterOS v7+) and the **API Protocol** (RouterOS v6 & v7). Tested on real hardware with full TLS support.
