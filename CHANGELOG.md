@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `example/api/concurrent`: several goroutines and a Listen on one client.
+
+### Changed
+
+- `api.Client` is now safe for concurrent use. Every command is sent with its own `.tag` and one reader goroutine hands each reply to its command, so goroutines can share one connection and run commands while a `Listen` is active.
+- Canceling the context of an `api` command now sends `/cancel` for it and leaves the connection usable. Before, the connection was left in an unknown state and had to be closed.
+- Replies a `Listen` caller has not received yet are queued, so a slow receiver no longer blocks the connection.
+- After the connection fails or is closed, waiting commands and later calls return an error wrapping the cause (`net.ErrClosed` after `Close`, or the `*api.FatalError`).
+
+### Deprecated
+
+- `api.ErrListenActive` is no longer returned.
+
 ## [0.3.0] - 2026-12-13
 
 ### Added

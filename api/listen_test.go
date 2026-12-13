@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"errors"
 	"testing"
 	"time"
 
@@ -149,7 +148,7 @@ func TestListen_CancelReplyArrivesFirst(t *testing.T) {
 	require.NoError(t, l.Cancel(context.Background()))
 	collect(t, l)
 	require.NoError(t, l.Err())
-	assert.False(t, client.isListening())
+	assert.Zero(t, pendingCount(client), "no command left waiting")
 }
 
 func TestListen_ContextCancelSendsCancel(t *testing.T) {
@@ -255,26 +254,31 @@ func TestListen_ConnectionClosed(t *testing.T) {
 	assert.Contains(t, l.Err().Error(), "listen read")
 }
 
-func TestListen_BlocksOtherCommands(t *testing.T) {
+func TestListen_RunsWithOtherCommands(t *testing.T) {
 	srv, client := loggedInClient(t)
 	release := make(chan struct{})
 
 	go func() {
-		cmd, _ := srv.readSentence()
+		listen, _ := srv.readSentence()
+		prn, _ := srv.readSentence()
+		_ = srv.writeSentence("!re", "=.id=*7", "=name=ether1", ".tag="+listen.Tag)
+		_ = srv.writeSentence("!re", "=address=10.0.0.1/24", ".tag="+prn.Tag)
+		_ = srv.writeSentence("!done", ".tag="+prn.Tag)
 		<-release
-		_ = srv.writeSentence("!done", ".tag="+cmd.Tag)
+		_ = srv.writeSentence("!done", ".tag="+listen.Tag)
 	}()
 
-	l, err := client.Listen(context.Background(), "/log/listen", nil)
+	l, err := client.Listen(context.Background(), "/interface/listen", nil)
 	require.NoError(t, err)
 
-	_, err = client.Print(context.Background(), "/ip/address")
-	assert.True(t, errors.Is(err, ErrListenActive))
-	_, err = client.Listen(context.Background(), "/interface/listen", nil)
-	assert.True(t, errors.Is(err, ErrListenActive))
+	reply, err := client.Print(context.Background(), "/ip/address")
+	require.NoError(t, err, "a command runs while a Listen is active")
+	require.Len(t, reply.Re, 1)
+	assert.Equal(t, "10.0.0.1/24", reply.Re[0].Map["address"])
 
 	close(release)
-	collect(t, l)
+	sens := collect(t, l)
+	assert.Equal(t, []string{"*7"}, sens)
 	require.NoError(t, l.Err())
 }
 
@@ -286,7 +290,7 @@ func TestListen_AlreadyCanceledContext(t *testing.T) {
 
 	_, err := client.Listen(ctx, "/log/listen", nil)
 	assert.ErrorIs(t, err, context.Canceled)
-	assert.False(t, client.isListening())
+	assert.Zero(t, pendingCount(client), "no command left waiting")
 }
 
 func TestListen_SendError(t *testing.T) {
@@ -295,8 +299,8 @@ func TestListen_SendError(t *testing.T) {
 
 	_, err := client.Listen(context.Background(), "/log/listen", nil)
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "listen send")
-	assert.False(t, client.isListening())
+	assert.Contains(t, err.Error(), "routeros: listen")
+	assert.Zero(t, pendingCount(client), "no command left waiting")
 }
 
 func TestListen_EmptyThenDone_ContextOutlivesCommand(t *testing.T) {
@@ -316,7 +320,7 @@ func TestListen_EmptyThenDone_ContextOutlivesCommand(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, collect(t, l))
 	require.NoError(t, l.Err())
-	assert.False(t, client.isListening())
+	assert.Zero(t, pendingCount(client), "no command left waiting")
 }
 
 func TestListen_CancelWriteInterrupted(t *testing.T) {

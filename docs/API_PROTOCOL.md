@@ -104,12 +104,46 @@ client, err := api.DialContext(ctx, "192.168.88.1", "admin", "password")
 
 ### Cancellation
 
-Every method takes a `context.Context`. A deadline is applied to the
-connection, and canceling the context (with or without a deadline) unblocks
-a command that is waiting for the router, returning an error that wraps
-`context.Canceled` or `context.DeadlineExceeded`. After a canceled command
-the connection is in an unknown protocol state, so close the client and dial
-again.
+Every method takes a `context.Context`. When the context is canceled or its
+deadline passes while a command waits for the router, the method returns an
+error that wraps `context.Canceled` or `context.DeadlineExceeded`, and the
+client sends `/cancel` for that command in the background. The connection
+stays usable; the rest of the canceled command's replies are dropped.
+
+Canceling does not undo a command. An `add`, `set` or `remove` that the router
+has already started usually still completes, so check the router's state
+before retrying one.
+
+If the context ends halfway through writing a command, the partly written
+sentence would corrupt the stream, so the connection is closed instead. Every
+later call then returns an error wrapping the cause.
+
+### Concurrent use
+
+A `Client` is safe for concurrent use. Each command is sent with its own
+`.tag`, and one reader goroutine hands every reply to the command it belongs
+to, so goroutines can share one connection:
+
+```go
+var wg sync.WaitGroup
+for _, name := range []string{"ether1", "ether2", "ether3"} {
+    wg.Add(1)
+    go func(name string) {
+        defer wg.Done()
+        reply, err := client.Print(ctx, "/interface",
+            api.WithQuery("?name="+name))
+        // ...
+    }(name)
+}
+wg.Wait()
+```
+
+Commands are written one at a time, but the router can work on several at
+once and answer in any order. `Listen` streams run alongside other commands.
+
+If the connection fails (a read error, `!fatal`, or `Close`), every waiting
+command and stream ends with that error, and later calls fail at once. Dial a
+new client to continue.
 
 ## Retrieving Data (Print)
 
@@ -275,8 +309,7 @@ if err := l.Err(); err != nil {
 
 The command is sent with a `.tag`. To stop it, call `l.Cancel(ctx)` or cancel
 the context given to `Listen`; either sends `/cancel =tag=...`. The channel is
-closed once the router has answered both the command and the `/cancel`, so the
-connection is clean for the next command. The `interrupted` trap that RouterOS
+closed once the router has ended the command. The `interrupted` trap that RouterOS
 sends for a canceled command is not reported as an error.
 
 | Method | Description |
@@ -288,10 +321,11 @@ sends for a canceled command is not reported as an error.
 
 Notes:
 
-- While a Listen runs, other commands on the same `Client` return
-  `api.ErrListenActive`. Use a second `Client` to run commands at the same time.
-- Keep receiving from `Chan` until it is closed. The reader buffers 16
-  sentences and then waits for you; after a cancel, unread sentences are dropped.
+- Other commands and other Listen streams can run on the same `Client` while a
+  Listen runs.
+- Replies you have not received yet are queued in memory, so a slow receiver
+  does not hold up other commands. Keep receiving from `Chan` until it is
+  closed; after a cancel, unread sentences are dropped.
 - A removed item arrives as a sentence with only `.id` and `.dead`. With
   `WithProplist`, list both or the removal arrives as an empty sentence.
 - `Listen` returns once the command is written, not once the router has started
