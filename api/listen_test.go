@@ -295,11 +295,15 @@ func TestListen_AlreadyCanceledContext(t *testing.T) {
 
 func TestListen_SendError(t *testing.T) {
 	srv, client := loggedInClient(t)
-	srv.close()
+	defer srv.close()
+	// Make the write fail while the connection is still open for reading.
+	// Closing the server instead would let readLoop see EOF first, and Listen
+	// would then fail in register, not in send.
+	require.NoError(t, client.conn.SetWriteDeadline(time.Unix(1, 0)))
 
 	_, err := client.Listen(context.Background(), "/log/listen", nil)
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "routeros: listen")
+	assert.Contains(t, err.Error(), "routeros: listen send")
 	assert.Zero(t, pendingCount(client), "no command left waiting")
 }
 
