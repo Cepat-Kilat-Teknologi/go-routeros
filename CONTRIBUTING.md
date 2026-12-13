@@ -69,6 +69,8 @@ refactor(api/proto): simplify length encoding
 
 ## Project Structure
 
+See [ARCHITECTURE.md](ARCHITECTURE.md) for how the packages work.
+
 ```
 go-routeros/
 ├── rest/           # REST API client (v7, HTTP/HTTPS)
@@ -76,6 +78,7 @@ go-routeros/
 │   └── proto/      # Wire protocol binary encoding
 ├── example/        # Usage examples (api + rest)
 ├── docs/           # Detailed documentation (REST_API, API_PROTOCOL, TLS_SETUP, MIGRATION)
+├── assets/         # Logo and social preview image
 └── .github/        # CI workflows, issue/PR templates, Dependabot
 ```
 
@@ -100,8 +103,10 @@ go run ./example/api/proplist/
 go run ./example/api/query/
 go run ./example/api/set/
 go run ./example/api/error-handling/
+go run ./example/api/listen/        # streams until Ctrl+C
+go run ./example/api/concurrent/
 
-# API Protocol with TLS (requires certificate setup, see README)
+# API Protocol with TLS (requires certificate setup, see docs/TLS_SETUP.md)
 go run ./example/api/tls/
 
 # REST API examples (v7 only)
@@ -117,10 +122,14 @@ To test TLS connections, certificates must be configured on the router. See the 
 
 ### Verified Platforms
 
-| RouterOS | Version | API | API-SSL | REST | REST HTTPS |
-|----------|---------|:---:|:-------:|:----:|:----------:|
-| v7 | 7.15 (stable) | Yes | Yes | Yes | Yes |
-| v6 | 6.49.19 (long-term) | Yes | Yes | N/A | N/A |
+| RouterOS | Device | API | API-SSL | REST | REST HTTPS |
+|---|---|:-:|:-:|:-:|:-:|
+| 7.15 (stable) | CHR x86_64 | Yes | Yes | Yes | Yes |
+| 6.49.19 (long-term) | x86 | Yes | Yes | N/A | N/A |
+| 7.25.3 | CHR arm64 | Yes | Yes | - | - |
+| 6.49.24 | CHR x86_64 | Yes | - | N/A | N/A |
+
+A free [Cloud Hosted Router](https://manual.mikrotik.com/docs/getting-started/installation-and-upgrade/install/chr-installation/) image in QEMU or VirtualBox is enough for most testing.
 
 ## Questions?
 

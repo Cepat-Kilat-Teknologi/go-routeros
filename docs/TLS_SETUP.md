@@ -5,6 +5,7 @@ Both the `api` package (port 8729) and `rest` package (port 443) support TLS-enc
 This guide has been tested on:
 - **RouterOS 7.15 (stable)**: CHR x86_64
 - **RouterOS 6.49.19 (long-term)**: x86
+- **RouterOS 7.25.3**: CHR arm64 (API-SSL)
 
 ## Step 1: Generate a Self-Signed CA Certificate
 
@@ -68,7 +69,8 @@ client, err := api.Dial("192.168.88.1", "admin", "password",
 **REST API (HTTPS):**
 
 ```go
-// Self-signed certificate
+// Self-signed certificate. The host must start with https://; without it the
+// client uses plain HTTP.
 client := rest.NewClient("https://192.168.88.1", "admin", "password",
     rest.WithInsecureSkipVerify(true),
 )

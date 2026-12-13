@@ -70,7 +70,7 @@ client, err := api.Dial("192.168.88.1", "admin", "password",
     }),
 )
 
-// With timeout
+// Bound the dial and login
 client, err := api.Dial("192.168.88.1", "admin", "password",
     api.WithTimeout(10 * time.Second),
 )
@@ -83,7 +83,7 @@ client, err := api.Dial("192.168.88.1:9000", "admin", "password")
 |---|---|---|
 | `WithTLS(bool)` | Enable TLS connection (port 8729) | `false` |
 | `WithTLSConfig(*tls.Config)` | Custom TLS configuration (implies TLS) | `nil` |
-| `WithTimeout(time.Duration)` | Connection timeout | No timeout |
+| `WithTimeout(time.Duration)` | Timeout for the dial and login only; use a context for each command | No timeout |
 
 **Default ports:**
 - Plain TCP: `8728`
@@ -344,7 +344,8 @@ The API Protocol has two error types:
 ```go
 reply, err := client.Print(ctx, "/ip/address")
 if err != nil {
-    if de, ok := err.(*api.DeviceError); ok {
+    var de *api.DeviceError
+    if errors.As(err, &de) {
         fmt.Printf("Category: %d\n", de.Category)  // 0-7
         fmt.Printf("Message: %s\n", de.Message)
     }
@@ -368,7 +369,8 @@ Trap categories:
 **`*api.FatalError`**: returned when RouterOS sends a `!fatal` response. The connection is closed by the router:
 
 ```go
-if fe, ok := err.(*api.FatalError); ok {
+var fe *api.FatalError
+if errors.As(err, &fe) {
     fmt.Printf("Fatal: %s\n", fe.Message)
     // Connection is now closed, must reconnect
 }
