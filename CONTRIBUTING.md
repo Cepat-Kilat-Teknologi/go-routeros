@@ -1,6 +1,6 @@
 # Contributing to go-routeros
 
-Thank you for your interest in contributing to go-routeros! This document provides guidelines for contributing.
+How to set up, test and submit changes to go-routeros.
 
 ## Getting Started
 
@@ -40,11 +40,10 @@ make check
 
 ### Code Standards
 
-- **100% test coverage** is required for all packages
-- **golangci-lint v2** must pass with no issues (config in `.golangci.yml`)
-- **Comments** must be in US English, following godoc conventions
-- Every exported type, function, and method must have a doc comment starting with its name
-- Follow existing code patterns and naming conventions
+- Test coverage stays at 100% for every package.
+- `golangci-lint` v2 reports no issues (config in `.golangci.yml`).
+- Comments are in US English and follow godoc conventions. Every exported name has a doc comment that starts with the name.
+- New code follows the patterns already in the package.
 
 ### Commit Messages
 
@@ -61,7 +60,7 @@ refactor(api/proto): simplify length encoding
 
 ### Pull Request Process
 
-1. Ensure all tests pass: `make check`
+1. Run `make check`; it must pass
 2. Update documentation if needed
 3. Add tests for new functionality (100% coverage required)
 4. Keep PRs focused: one feature or fix per PR
@@ -107,7 +106,7 @@ go run ./example/api/listen/        # streams until Ctrl+C
 go run ./example/api/concurrent/
 
 # API Protocol with TLS (requires certificate setup, see docs/TLS_SETUP.md)
-go run ./example/api/tls/
+go run ./example/api/tls/ -addr 192.168.88.1 -ca local-ca.crt
 
 # REST API examples (v7 only)
 go run ./example/rest/basic/

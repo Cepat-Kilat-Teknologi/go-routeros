@@ -28,10 +28,10 @@ Set `subject-alt-name` to match how clients connect. Use `IP:x.x.x.x` for IP acc
 ## Step 3: Assign Certificate to Services
 
 ```routeros
-# API-SSL (port 8729) — used by the api package with WithTLS(true)
+# API-SSL (port 8729), used by the api package with WithTLS(true)
 /ip service set api-ssl certificate=server tls-version=only-1.2
 
-# WWW-SSL (port 443) — used by the rest package with HTTPS
+# WWW-SSL (port 443), used by the rest package with an https:// host
 /ip service set www-ssl certificate=server tls-version=only-1.2
 ```
 
@@ -53,7 +53,8 @@ Verify with:
 **API Protocol (TLS):**
 
 ```go
-// Option 1: Skip certificate verification (self-signed certs)
+// Option 1: skip certificate verification. For testing only; in production
+// verify the router's CA as shown under "Export the CA certificate" below.
 client, err := api.Dial("192.168.88.1", "admin", "password",
     api.WithTLSConfig(&tls.Config{
         InsecureSkipVerify: true,

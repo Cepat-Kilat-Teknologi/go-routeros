@@ -14,13 +14,13 @@
 
 Go client for [MikroTik RouterOS](https://mikrotik.com/): the **REST API** (RouterOS v7) and the binary **API Protocol** (RouterOS v6 and v7), with TLS on both. The library code uses only the standard library.
 
-## Why this library
+## Features
 
-- **Both RouterOS APIs in one module:** `rest` for the v7 REST API and `api` for the API Protocol on v6 and v7, with the same option and error patterns.
-- **Context everywhere:** every call takes a `context.Context`. Canceling it sends `/cancel` for that command and the connection stays usable.
-- **Safe for concurrent use:** goroutines share one `api.Client`; each reply is matched to its command by `.tag`.
-- **Streaming with `Listen`:** follow `/interface/listen`, `/log/listen` or `/interface/monitor-traffic` on a channel.
-- **Tested:** 100% test coverage, and run against real routers and CHR (see [Tested on](#tested-on)).
+- Both RouterOS interfaces in one module, with the same options and error types: `rest` for the v7 REST API, `api` for the API Protocol on v6 and v7.
+- Every call takes a `context.Context`. Canceling it sends `/cancel` to the router, and the connection stays usable.
+- One `api.Client` can be shared by many goroutines. Each command carries its own `.tag`, so replies never get mixed up.
+- `Listen` streams `/interface/listen`, `/log/listen` or `/interface/monitor-traffic` on a channel.
+- 100% test coverage, plus runs against real routers and CHR (see [Tested on](#tested-on)).
 
 ## Install
 

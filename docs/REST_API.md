@@ -4,7 +4,7 @@
 import "github.com/Cepat-Kilat-Teknologi/go-routeros/rest"
 ```
 
-The `rest` package communicates with RouterOS v7 devices over HTTP/HTTPS using the REST API.
+The `rest` package talks to the RouterOS v7 REST API over HTTP or HTTPS.
 
 ## Quick Start
 
@@ -268,4 +268,4 @@ for _, addr := range addresses {
 }
 ```
 
-This eliminates the manual `json.Marshal` / `json.Unmarshal` pattern.
+`Decode` marshals the result back to JSON and unmarshals it into your type, so you do not have to.
