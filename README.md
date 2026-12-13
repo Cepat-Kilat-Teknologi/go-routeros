@@ -20,7 +20,7 @@ Go client for [MikroTik RouterOS](https://mikrotik.com/): the **REST API** (Rout
 - Every call takes a `context.Context`. Canceling it sends `/cancel` to the router, and the connection stays usable.
 - One `api.Client` can be shared by many goroutines. Each command carries its own `.tag`, so replies never get mixed up.
 - `Listen` streams `/interface/listen`, `/log/listen` or `/interface/monitor-traffic` on a channel.
-- 100% test coverage, plus runs against real routers and CHR (see [Tested on](#tested-on)).
+- 100% test coverage, and tested against real routers and CHR (see [Tested on](#tested-on)).
 
 ## Install
 
