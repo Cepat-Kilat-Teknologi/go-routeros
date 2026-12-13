@@ -12,7 +12,8 @@ Go client library for [MikroTik RouterOS](https://mikrotik.com/). Supports both 
 ## Why this library
 
 - **Both RouterOS APIs in one module:** `rest` for the v7 REST API and `api` for the binary API Protocol on v6 and v7, with the same option and error patterns.
-- **Context everywhere:** every call takes a `context.Context`. Canceling it stops the command, and `api.DialContext` also bounds the connect and login.
+- **Context everywhere:** every call takes a `context.Context`. Canceling it sends `/cancel` for that command and the connection stays usable; `api.DialContext` also bounds the connect and login.
+- **Safe for concurrent use:** goroutines share one `api.Client`; each reply is matched to its command by `.tag`.
 - **Streaming with `Listen`:** follow `/interface/listen`, `/log/listen` or `/interface/monitor-traffic` on a channel. `Cancel` sends `/cancel` and waits for the router, so the same connection keeps working.
 - **TLS** on both APIs (8729 and HTTPS), and 100% test coverage.
 
@@ -132,7 +133,8 @@ err = l.Err()
 
 **Client Options:** `WithTLS`, `WithTLSConfig`, `WithTimeout`
 **Request Options:** `WithProplist`, `WithQuery`
-**Error Types:** `*api.DeviceError` (trap), `*api.FatalError` (fatal), `api.ErrListenActive`
+**Error Types:** `*api.DeviceError` (trap), `*api.FatalError` (fatal)
+**Concurrency:** a `Client` is safe for use by many goroutines; commands and `Listen` streams share one connection
 **Authentication:** Auto-detects post-6.43 (plaintext) and pre-6.43 (MD5 challenge-response)
 
 ---
@@ -206,6 +208,8 @@ go-routeros/
 │       ├── query/          #     Stack-based query filtering
 │       ├── set/            #     Full CRUD cycle
 │       ├── error-handling/ #     DeviceError and FatalError handling
+│       ├── listen/         #     Stream interface changes until Ctrl+C
+│       ├── concurrent/     #     Goroutines and a Listen on one client
 │       └── tls/            #     TLS connection with certificate
 │
 ├── docs/

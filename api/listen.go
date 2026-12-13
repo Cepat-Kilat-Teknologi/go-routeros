@@ -4,24 +4,24 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strconv"
 	"sync"
 
 	"github.com/Cepat-Kilat-Teknologi/go-routeros/api/proto"
 )
 
-// ErrListenActive is returned by Print, Add, Set, Remove, Run, Auth and
-// Listen while a Listen is still running on the same Client. The API
-// Protocol connection carries one stream at a time in this client; use a
-// second Client for other commands, or cancel the Listen first.
+// ErrListenActive was returned while a Listen was running on the same
+// Client.
+//
+// Deprecated: a Client now runs Listen streams and other commands at the
+// same time, so this error is no longer returned. It is kept so code that
+// refers to it still compiles.
 var ErrListenActive = errors.New("routeros: a Listen is active on this client")
 
 // trapCategoryInterrupted is the !trap category RouterOS uses when a
 // command is stopped by /cancel.
 const trapCategoryInterrupted = 2
 
-// listenBuffer is the number of !re sentences buffered before the reader
-// waits for the caller to receive from Chan.
+// listenBuffer is the capacity of the channel returned by Chan.
 const listenBuffer = 16
 
 // ListenReply is a running streaming command started by Client.Listen.
@@ -29,18 +29,20 @@ const listenBuffer = 16
 // Receive from Chan until it is closed, then check Err. Stop the command
 // early with Cancel or by canceling the context passed to Listen.
 type ListenReply struct {
-	c         *Client
-	tag       string
-	cancelTag string
+	c   *Client
+	tag string
 
 	ch       chan *proto.Sentence
-	finished chan struct{}
-	canceled chan struct{} // closed when Cancel sends /cancel; unblocks a pending send on ch
+	finished chan struct{} // closed after ch is closed and err/done are final
+	canceled chan struct{} // closed when Cancel sends /cancel; lets queued sentences be dropped
+	notify   chan struct{} // wakes forward when the queue grows or the command ends
 
 	mu         sync.Mutex
-	cancelSent bool // a /cancel for this command was written
-	ended      bool // the reader has stopped; Cancel is a no-op
+	queue      []*proto.Sentence // !re sentences not yet delivered on ch
+	cancelSent bool              // a /cancel for this command was written
+	ended      bool              // the command is over; Cancel is a no-op
 
+	trap *DeviceError
 	done *proto.Sentence
 	err  error
 }
@@ -55,10 +57,10 @@ type ListenReply struct {
 // connection fails; ListenReply.Err then reports the outcome. Canceling ctx
 // sends /cancel for the command, the same as ListenReply.Cancel.
 //
-// While the Listen runs, other commands on this Client return
-// ErrListenActive. Keep receiving from Chan until it is closed: while the
-// buffer is full the reader stops reading from the connection. After a
-// cancel, sentences nobody receives are dropped.
+// Other commands, and other Listen streams, can run on the same Client at
+// the same time. Replies that the caller has not received yet are queued in
+// memory, so a slow receiver does not hold up other commands; after a cancel,
+// queued replies nobody receives are dropped.
 //
 // Example:
 //
@@ -76,33 +78,26 @@ func (c *Client) Listen(ctx context.Context, command string, params map[string]s
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("routeros: listen: %w", err)
 	}
-
-	c.mu.Lock()
-	if c.listening {
-		c.mu.Unlock()
-		return nil, ErrListenActive
-	}
-	c.listening = true
-	c.tagSeq++
-	tag := strconv.FormatUint(c.tagSeq, 10)
-	c.tagSeq++
-	cancelTag := strconv.FormatUint(c.tagSeq, 10)
-	c.mu.Unlock()
-
-	if err := c.sendTagged(command, params, collectRequestOptions(opts...), tag); err != nil {
-		c.setListening(false)
-		return nil, fmt.Errorf("routeros: listen send: %w", err)
-	}
+	c.start()
 
 	l := &ListenReply{
-		c:         c,
-		tag:       tag,
-		cancelTag: cancelTag,
-		ch:        make(chan *proto.Sentence, listenBuffer),
-		finished:  make(chan struct{}),
-		canceled:  make(chan struct{}),
+		c:        c,
+		ch:       make(chan *proto.Sentence, listenBuffer),
+		finished: make(chan struct{}),
+		canceled: make(chan struct{}),
+		notify:   make(chan struct{}, 1),
 	}
-	go l.read()
+	tag, err := c.register(&request{listen: l})
+	if err != nil {
+		return nil, fmt.Errorf("routeros: listen: %w", err)
+	}
+	l.tag = tag
+
+	if err := c.send(ctx, tag, command, params, collectRequestOptions(opts...)); err != nil {
+		c.unregister(tag)
+		return nil, fmt.Errorf("routeros: listen send: %w", err)
+	}
+	go l.forward()
 
 	if ctx.Done() != nil {
 		go func() {
@@ -128,7 +123,7 @@ func (l *ListenReply) Chan() <-chan *proto.Sentence {
 // the router confirms. Calling Cancel more than once, or after the command
 // has ended, does nothing.
 //
-// If the /cancel cannot be written, the connection is closed so the reader
+// If the /cancel cannot be written, the connection is closed so the stream
 // does not wait for a reply that will never come.
 func (l *ListenReply) Cancel(ctx context.Context) error {
 	l.mu.Lock()
@@ -140,13 +135,8 @@ func (l *ListenReply) Cancel(ctx context.Context) error {
 	close(l.canceled)
 	l.mu.Unlock()
 
-	stop := watchContext(ctx, l.c.conn)
-	err := l.c.sendTagged("/cancel", map[string]string{"tag": l.tag}, &requestOptions{}, l.cancelTag)
-	if cerr := stop(); cerr != nil {
-		err = cerr
-	}
-	if err != nil {
-		_ = l.c.conn.Close()
+	if err := l.c.send(ctx, l.c.nextTag(), "/cancel", map[string]string{"tag": l.tag}, &requestOptions{}); err != nil {
+		l.c.fail(err)
 		return fmt.Errorf("routeros: listen cancel: %w", err)
 	}
 	return nil
@@ -167,95 +157,83 @@ func (l *ListenReply) Err() error {
 	return l.err
 }
 
-// read is the reader goroutine. It owns the connection's reader until the
-// command and, if one was sent, its /cancel have both answered !done, so the
-// next command starts on a clean stream.
-func (l *ListenReply) read() {
-	defer func() {
-		close(l.ch)
-		l.c.setListening(false)
-		close(l.finished)
-	}()
-
-	var trapErr *DeviceError
-	commandDone, cancelDone := false, false
-
-	for {
-		sen, err := l.c.reader.ReadSentence()
-		if err != nil {
-			l.mu.Lock()
-			l.ended = true
-			l.mu.Unlock()
-			if !commandDone {
-				l.err = fmt.Errorf("routeros: listen read: %w", err)
-			}
-			return
+// handle takes one sentence for this command from the client's reader and
+// reports whether the command is over.
+func (l *ListenReply) handle(sen *proto.Sentence) bool {
+	switch sen.Word {
+	case replyRe:
+		l.mu.Lock()
+		l.queue = append(l.queue, sen)
+		l.mu.Unlock()
+		l.wake()
+	case replyTrap:
+		l.trap = parseTrapError(sen)
+	case replyDone:
+		l.mu.Lock()
+		interrupted := l.cancelSent && l.trap != nil && l.trap.Category == trapCategoryInterrupted
+		l.done = sen
+		if l.trap != nil && !interrupted {
+			l.err = l.trap
 		}
+		l.ended = true
+		l.mu.Unlock()
+		l.wake()
+		return true
+	case replyEmpty:
+		// RouterOS 7.18+: no data. Keep reading until !done.
+	}
+	return false
+}
 
-		if sen.Tag == l.cancelTag {
-			// Reply to our /cancel. Its !trap (if any) is not the command's error.
-			if sen.Word == replyDone {
-				cancelDone = true
-			}
-		} else {
-			switch sen.Word {
-			case replyRe:
-				// After a cancel, a caller that stopped receiving must not
-				// keep the reader from draining the stream.
-				select {
-				case l.ch <- sen:
-				case <-l.canceled:
-				}
-			case replyTrap:
-				trapErr = parseTrapError(sen)
-			case replyFatal:
-				l.mu.Lock()
-				l.ended = true
-				l.mu.Unlock()
-				l.err = parseFatalError(sen)
-				return
-			case replyDone:
-				commandDone = true
-				l.done = sen
-				interrupted := l.wasCanceled() && trapErr != nil && trapErr.Category == trapCategoryInterrupted
-				if trapErr != nil && !interrupted {
-					l.err = trapErr
-				}
-			case replyEmpty:
-				// RouterOS 7.18+: no data. Keep reading until !done.
-			}
-		}
+// fail ends the command because the connection stopped.
+func (l *ListenReply) fail(cause error) {
+	l.mu.Lock()
+	var fe *FatalError
+	if errors.As(cause, &fe) {
+		l.err = cause
+	} else {
+		l.err = fmt.Errorf("routeros: listen read: %w", cause)
+	}
+	l.ended = true
+	l.mu.Unlock()
+	l.wake()
+}
 
-		if commandDone {
-			l.mu.Lock()
-			if !l.cancelSent {
-				// No /cancel in flight: nothing more to read for this command.
-				l.ended = true
-				l.mu.Unlock()
-				return
-			}
-			l.mu.Unlock()
-			if cancelDone {
-				return
-			}
-		}
+func (l *ListenReply) wake() {
+	select {
+	case l.notify <- struct{}{}:
+	default:
 	}
 }
 
-func (l *ListenReply) wasCanceled() bool {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.cancelSent
-}
+// forward delivers queued sentences on ch, then closes ch once the command
+// is over and the queue is empty.
+func (l *ListenReply) forward() {
+	defer func() {
+		close(l.ch)
+		close(l.finished)
+	}()
+	for {
+		l.mu.Lock()
+		if len(l.queue) == 0 {
+			ended := l.ended
+			l.mu.Unlock()
+			if ended {
+				return
+			}
+			<-l.notify
+			continue
+		}
+		sen := l.queue[0]
+		l.queue[0] = nil
+		l.queue = l.queue[1:]
+		l.mu.Unlock()
 
-func (c *Client) isListening() bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.listening
-}
-
-func (c *Client) setListening(v bool) {
-	c.mu.Lock()
-	c.listening = v
-	c.mu.Unlock()
+		// After a cancel, a caller that stopped receiving must not keep the
+		// stream from ending.
+		select {
+		case l.ch <- sen:
+		case <-l.canceled:
+		}
+	}
 }

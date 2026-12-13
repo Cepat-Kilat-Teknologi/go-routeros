@@ -26,6 +26,7 @@ import (
 	"crypto/md5"
 	"crypto/tls"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net"
 	"strconv"
@@ -47,18 +48,34 @@ type clientConfig struct {
 }
 
 // Client holds a connection to a RouterOS device.
-// A Client is NOT safe for concurrent use by multiple goroutines.
-// Each Client maintains a single TCP connection; concurrent commands
-// require separate Client instances.
+//
+// A Client is safe for concurrent use by multiple goroutines. Every command
+// is sent with its own .tag, and one reader goroutine hands each reply to the
+// command it belongs to, so commands and Listen streams from different
+// goroutines can run on the same connection at the same time.
 type Client struct {
 	conn   net.Conn      // underlying TCP or TLS connection
-	reader *proto.Reader // reads API sentences from the connection
-	writer *proto.Writer // writes API sentences to the connection
+	reader *proto.Reader // reads API sentences; owned by readLoop once started
+	writer *proto.Writer // writes API sentences; guarded by wsem
 
-	wmu       sync.Mutex // serializes sentence writes (Listen's Cancel runs on another goroutine)
-	mu        sync.Mutex // guards listening and tagSeq
-	listening bool       // true while a Listen is running on this connection
-	tagSeq    uint64     // last .tag value handed out
+	wsem      chan struct{} // holds one token while a sentence is written; a channel so waiting can be canceled
+	startOnce sync.Once     // starts readLoop on the first command
+
+	mu      sync.Mutex
+	tagSeq  uint64              // last .tag value handed out
+	pending map[string]*request // commands waiting for replies, by .tag
+	err     error               // set once the connection is unusable
+}
+
+// request is a command waiting for its replies.
+type request struct {
+	listen *ListenReply // set for a Listen; nil for a plain command
+
+	re    []*proto.Sentence
+	trap  *DeviceError
+	reply *Reply
+	err   error
+	done  chan struct{} // closed when reply or err is set (plain commands)
 }
 
 // WithTLS enables TLS-encrypted connection on port 8729 (by default).
@@ -110,9 +127,11 @@ func resolveAddress(address string, useTLS bool) string {
 // This is used internally for unit testing with mock connections.
 func newClientFromConn(conn net.Conn) *Client {
 	return &Client{
-		conn:   conn,
-		reader: proto.NewReader(conn),
-		writer: proto.NewWriter(conn),
+		conn:    conn,
+		reader:  proto.NewReader(conn),
+		writer:  proto.NewWriter(conn),
+		wsem:    make(chan struct{}, 1),
+		pending: make(map[string]*request),
 	}
 }
 
@@ -175,11 +194,7 @@ func DialContext(ctx context.Context, address, username, password string, opts .
 	}
 
 	// Initialize the client with protocol reader and writer.
-	c := &Client{
-		conn:   conn,
-		reader: proto.NewReader(conn),
-		writer: proto.NewWriter(conn),
-	}
+	c := newClientFromConn(conn)
 
 	// Apply login timeout to prevent hanging if the router doesn't respond.
 	if cfg.timeout > 0 {
@@ -188,7 +203,7 @@ func DialContext(ctx context.Context, address, username, password string, opts .
 
 	// Perform authentication. On failure, close the connection immediately.
 	// Canceling ctx during login unblocks the handshake.
-	stop := watchContext(ctx, conn)
+	stop := watchContext(ctx, func() { _ = conn.SetDeadline(time.Unix(1, 0)) })
 	err = c.login(username, password)
 	if cerr := stop(); cerr != nil {
 		_ = conn.Close()
@@ -206,7 +221,14 @@ func DialContext(ctx context.Context, address, username, password string, opts .
 }
 
 // Close closes the underlying TCP connection to the RouterOS device.
+// Commands still waiting for a reply return an error wrapping net.ErrClosed,
+// and running Listen streams end.
 func (c *Client) Close() error {
+	c.mu.Lock()
+	if c.err == nil {
+		c.err = net.ErrClosed
+	}
+	c.mu.Unlock()
 	return c.conn.Close()
 }
 
@@ -308,24 +330,78 @@ func (c *Client) loginLegacy(username, password, challenge string) error {
 	return nil
 }
 
-// sendCommand writes a complete command sentence to the router.
-// The sentence includes the command word, key-value parameters,
-// proplist filter, and query words.
-func (c *Client) sendCommand(command string, params map[string]string, opts *requestOptions) error {
-	return c.sendTagged(command, params, opts, "")
+// start launches the reader goroutine. Login runs before it, reading the
+// connection directly, so the reader starts with the first command.
+func (c *Client) start() {
+	c.startOnce.Do(func() { go c.readLoop() })
 }
 
-// sendTagged is sendCommand with an optional .tag word, used by Listen to
-// tell its replies apart from those of the /cancel that stops it.
-func (c *Client) sendTagged(command string, params map[string]string, opts *requestOptions, tag string) error {
-	c.wmu.Lock()
-	defer c.wmu.Unlock()
+// register gives req a new .tag and records it, before anything is sent, so
+// a reply that arrives quickly is not lost.
+func (c *Client) register(req *request) (string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.err != nil {
+		return "", c.connErr()
+	}
+	c.tagSeq++
+	tag := strconv.FormatUint(c.tagSeq, 10)
+	c.pending[tag] = req
+	return tag, nil
+}
+
+// nextTag returns a .tag that no command waits on, for a /cancel whose
+// replies are dropped.
+func (c *Client) nextTag() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.tagSeq++
+	return strconv.FormatUint(c.tagSeq, 10)
+}
+
+func (c *Client) unregister(tag string) {
+	c.mu.Lock()
+	delete(c.pending, tag)
+	c.mu.Unlock()
+}
+
+// connErr reports why the connection is unusable. c.mu must be held.
+func (c *Client) connErr() error {
+	var fe *FatalError
+	if errors.As(c.err, &fe) {
+		return c.err
+	}
+	return fmt.Errorf("routeros: connection closed: %w", c.err)
+}
+
+// fail marks the connection unusable with cause and closes it. The reader
+// then ends every waiting command with cause.
+func (c *Client) fail(cause error) {
+	c.mu.Lock()
+	if c.err == nil {
+		c.err = cause
+	}
+	c.mu.Unlock()
+	_ = c.conn.Close()
+}
+
+// send writes one command sentence with the given .tag. Writes from
+// different goroutines are serialized. If ctx is canceled before the write
+// starts, nothing is sent; if it is canceled halfway through, the stream is
+// corrupt and the connection is closed.
+func (c *Client) send(ctx context.Context, tag, command string, params map[string]string, opts *requestOptions) error {
+	select {
+	case c.wsem <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	defer func() { <-c.wsem }()
+
+	stop := watchContext(ctx, func() { _ = c.conn.SetWriteDeadline(time.Unix(1, 0)) })
 
 	c.writer.BeginSentence()
 	c.writer.WriteWord(command)
-	if tag != "" {
-		c.writer.WriteWord(".tag=" + tag)
-	}
+	c.writer.WriteWord(".tag=" + tag)
 
 	// Write each parameter as an API attribute word (=key=value).
 	for k, v := range params {
@@ -342,105 +418,152 @@ func (c *Client) sendTagged(command string, params map[string]string, opts *requ
 		c.writer.WriteWord(q)
 	}
 
-	// Flush the sentence to the network.
-	return c.writer.EndSentence()
+	err := c.writer.EndSentence()
+	if cerr := stop(); cerr != nil {
+		// Clear the deadline the watcher set. If the whole sentence went out
+		// before the cancel took effect, the write still succeeded.
+		_ = c.conn.SetWriteDeadline(time.Time{})
+		if err != nil {
+			err = cerr
+		}
+	}
+	if err != nil {
+		c.fail(err)
+		return err
+	}
+	return nil
 }
 
-// readReply reads API sentences from the router until the response is complete.
-// It collects !re (data) sentences into Reply.Re and the !done sentence into Reply.Done.
-// If a !trap sentence is received, the error is deferred until !done is read.
-// A !fatal sentence causes an immediate return with an error.
-func (c *Client) readReply() (*Reply, error) {
-	reply := &Reply{}
-	var trapErr error
-
+// readLoop reads every sentence from the router and hands it to the command
+// with the same .tag. Sentences for a tag nobody waits on (the rest of a
+// canceled command, or the reply to a /cancel) are dropped. It runs until the
+// connection fails or is closed, then ends every waiting command.
+func (c *Client) readLoop() {
 	for {
 		sen, err := c.reader.ReadSentence()
 		if err != nil {
-			return nil, err
+			c.shutdown(err)
+			return
+		}
+		if sen.Word == replyFatal {
+			// The router closes the connection after !fatal.
+			c.shutdown(parseFatalError(sen))
+			_ = c.conn.Close()
+			return
+		}
+
+		c.mu.Lock()
+		req := c.pending[sen.Tag]
+		c.mu.Unlock()
+		if req == nil {
+			continue
+		}
+
+		if req.listen != nil {
+			if req.listen.handle(sen) {
+				c.unregister(sen.Tag)
+			}
+			continue
 		}
 
 		switch sen.Word {
 		case replyRe:
 			// !re: a data sentence containing record fields.
-			reply.Re = append(reply.Re, sen)
-		case replyDone:
-			// !done: marks the end of the response.
-			// If a trap error was collected earlier, return it now.
-			reply.Done = sen
-			if trapErr != nil {
-				return nil, trapErr
-			}
-			return reply, nil
+			req.re = append(req.re, sen)
 		case replyTrap:
-			// !trap: an error occurred, but more sentences may follow.
-			// Defer the error until !done is received.
-			trapErr = parseTrapError(sen)
-		case replyFatal:
-			// !fatal: a critical error. The connection is now closed.
-			return nil, parseFatalError(sen)
+			// !trap: an error occurred; the command still ends with !done.
+			req.trap = parseTrapError(sen)
+		case replyDone:
+			// !done: the end of the reply.
+			c.unregister(sen.Tag)
+			if req.trap != nil {
+				req.err = req.trap
+			} else {
+				req.reply = &Reply{Re: req.re, Done: sen}
+			}
+			close(req.done)
 		case replyEmpty:
 			// !empty: RouterOS 7.18+ sends this when no data matches.
-			// Ignored; continue reading until !done.
+			// Ignored; the command still ends with !done.
 		}
 	}
 }
 
-// execute sends a command to the router and reads the complete reply.
-// It applies context deadlines to the underlying connection, ensuring
-// that operations respect context cancellation and timeouts.
+// shutdown ends every waiting command after the connection stopped. The
+// first recorded cause (Close, a failed write, !fatal) wins over readErr.
+func (c *Client) shutdown(readErr error) {
+	c.mu.Lock()
+	if c.err == nil {
+		c.err = readErr
+	}
+	cause := c.err
+	reqs := c.pending
+	c.pending = make(map[string]*request)
+	c.mu.Unlock()
+
+	for _, req := range reqs {
+		if req.listen != nil {
+			req.listen.fail(cause)
+			continue
+		}
+		req.err = cause
+		close(req.done)
+	}
+}
+
+// execute sends a command and waits for its reply. Canceling ctx while
+// waiting sends /cancel for the command and returns at once; the connection
+// stays usable and the rest of the command's replies are dropped.
 func (c *Client) execute(ctx context.Context, command string, params map[string]string, opts ...RequestOption) (*Reply, error) {
 	reqOpts := collectRequestOptions(opts...)
 
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("routeros: %w", err)
 	}
-	if c.isListening() {
-		return nil, ErrListenActive
+	c.start()
+
+	req := &request{done: make(chan struct{})}
+	tag, err := c.register(req)
+	if err != nil {
+		return nil, err
 	}
 
-	// Apply the context deadline to the TCP connection.
-	// This ensures that both the write and read operations will time out
-	// if the context deadline is exceeded.
-	if deadline, ok := ctx.Deadline(); ok {
-		_ = c.conn.SetDeadline(deadline)
-		defer func() { _ = c.conn.SetDeadline(time.Time{}) }()
-	}
-
-	// Unblock pending I/O if ctx is canceled before the reply arrives.
-	stop := watchContext(ctx, c.conn)
-
-	// Send the command sentence to the router.
-	if err := c.sendCommand(command, params, reqOpts); err != nil {
-		if cerr := stop(); cerr != nil {
-			return nil, fmt.Errorf("routeros: send: %w", cerr)
-		}
+	if err := c.send(ctx, tag, command, params, reqOpts); err != nil {
+		c.unregister(tag)
 		return nil, fmt.Errorf("routeros: send: %w", err)
 	}
 
-	// Read the complete reply.
-	reply, err := c.readReply()
-	if cerr := stop(); cerr != nil {
-		return nil, fmt.Errorf("routeros: %w", cerr)
+	select {
+	case <-req.done:
+		return req.reply, req.err
+	case <-ctx.Done():
+		c.cancelCommand(tag)
+		return nil, fmt.Errorf("routeros: %w", ctx.Err())
 	}
-	return reply, err
 }
 
-// watchContext unblocks reads and writes on conn when ctx is canceled, by
-// moving the connection deadline into the past. The returned stop function
-// ends the watch and reports ctx.Err() if the cancellation interrupted I/O;
-// after a cancellation the connection is in an undefined protocol state and
-// should be closed.
-func watchContext(ctx context.Context, conn net.Conn) (stop func() error) {
+// cancelCommand sends /cancel for tag in the background. The command stays
+// registered so the reader consumes the rest of its replies.
+func (c *Client) cancelCommand(tag string) {
+	ct := c.nextTag()
+	go func() {
+		_ = c.send(context.Background(), ct, "/cancel", map[string]string{"tag": tag}, &requestOptions{})
+	}()
+}
+
+// watchContext calls interrupt when ctx is canceled, to unblock I/O. The
+// returned stop function ends the watch and reports ctx.Err() if interrupt
+// ran.
+func watchContext(ctx context.Context, interrupt func()) (stop func() error) {
 	if ctx.Done() == nil {
 		return func() error { return nil }
 	}
 	done := make(chan struct{})
-	result := make(chan bool, 1) // true if the watcher canceled the I/O
+	result := make(chan bool, 1) // true if the watcher interrupted the I/O
 	go func() {
 		select {
 		case <-ctx.Done():
-			_ = conn.SetDeadline(time.Unix(1, 0))
+			interrupt()
 			result <- true
 		case <-done:
 			result <- false
@@ -448,7 +571,7 @@ func watchContext(ctx context.Context, conn net.Conn) (stop func() error) {
 	}()
 	return func() error {
 		close(done)
-		// Wait for the watcher so it can't touch the deadline after stop returns.
+		// Wait for the watcher so it can't interrupt after stop returns.
 		if <-result {
 			return ctx.Err()
 		}

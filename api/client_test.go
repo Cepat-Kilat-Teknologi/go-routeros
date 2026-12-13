@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"math/big"
 	"net"
+	"strings"
 	"testing"
 	"time"
 
@@ -18,9 +19,10 @@ import (
 )
 
 type mockServer struct {
-	conn   net.Conn
-	reader *proto.Reader
-	writer *proto.Writer
+	conn    net.Conn
+	reader  *proto.Reader
+	writer  *proto.Writer
+	lastTag string // .tag of the last sentence read; added to replies
 }
 
 func newMockServer(t *testing.T) (*mockServer, net.Conn) {
@@ -33,16 +35,38 @@ func newMockServer(t *testing.T) (*mockServer, net.Conn) {
 	}, client
 }
 
+// readSentence reads one sentence and remembers its .tag, so the replies
+// written next carry it, as a router would.
 func (m *mockServer) readSentence() (*proto.Sentence, error) {
-	return m.reader.ReadSentence()
+	sen, err := m.reader.ReadSentence()
+	if err == nil {
+		m.lastTag = sen.Tag
+	}
+	return sen, err
 }
 
+// writeSentence writes a reply. It adds the .tag of the last sentence read
+// unless the words already have one.
 func (m *mockServer) writeSentence(words ...string) error {
 	m.writer.BeginSentence()
+	tagged := false
 	for _, w := range words {
+		if strings.HasPrefix(w, ".tag=") {
+			tagged = true
+		}
 		m.writer.WriteWord(w)
 	}
+	if !tagged && m.lastTag != "" {
+		m.writer.WriteWord(".tag=" + m.lastTag)
+	}
 	return m.writer.EndSentence()
+}
+
+// pendingCount reports how many commands are waiting for replies.
+func pendingCount(c *Client) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.pending)
 }
 
 func (m *mockServer) close() {
