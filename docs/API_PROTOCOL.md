@@ -70,7 +70,7 @@ client, err := api.Dial("192.168.88.1", "admin", "password",
     }),
 )
 
-// With timeout
+// Bound the dial and login
 client, err := api.Dial("192.168.88.1", "admin", "password",
     api.WithTimeout(10 * time.Second),
 )
@@ -83,7 +83,7 @@ client, err := api.Dial("192.168.88.1:9000", "admin", "password")
 |---|---|---|
 | `WithTLS(bool)` | Enable TLS connection (port 8729) | `false` |
 | `WithTLSConfig(*tls.Config)` | Custom TLS configuration (implies TLS) | `nil` |
-| `WithTimeout(time.Duration)` | Connection timeout | No timeout |
+| `WithTimeout(time.Duration)` | Timeout for the dial and login only; use a context for each command | No timeout |
 
 **Default ports:**
 - Plain TCP: `8728`
@@ -158,7 +158,7 @@ reply, err := client.Print(ctx, "/interface")
 reply, err := client.Print(ctx, "/ip/firewall/filter")
 ```
 
-**Note:** API Protocol commands use `/` prefix (e.g., `/ip/address`), while REST uses no prefix (e.g., `ip/address`).
+API Protocol commands start with `/` (`/ip/address`). REST paths do not (`ip/address`).
 
 ## Filtering with Proplist
 
@@ -177,7 +177,7 @@ for _, re := range reply.Re {
 
 ## Filtering with Query
 
-The API Protocol supports powerful stack-based query filtering:
+Queries are evaluated on a stack: each `?` word pushes a result, and `?#` operators combine the results on top.
 
 ```go
 // Simple equals filter
@@ -344,7 +344,8 @@ The API Protocol has two error types:
 ```go
 reply, err := client.Print(ctx, "/ip/address")
 if err != nil {
-    if de, ok := err.(*api.DeviceError); ok {
+    var de *api.DeviceError
+    if errors.As(err, &de) {
         fmt.Printf("Category: %d\n", de.Category)  // 0-7
         fmt.Printf("Message: %s\n", de.Message)
     }
@@ -368,7 +369,8 @@ Trap categories:
 **`*api.FatalError`**: returned when RouterOS sends a `!fatal` response. The connection is closed by the router:
 
 ```go
-if fe, ok := err.(*api.FatalError); ok {
+var fe *api.FatalError
+if errors.As(err, &fe) {
     fmt.Printf("Fatal: %s\n", fe.Message)
     // Connection is now closed, must reconnect
 }
@@ -384,8 +386,8 @@ if err != nil {
     log.Fatal(err)
 }
 
-// reply.Re  — slice of data sentences ([]*proto.Sentence)
-// reply.Done — the completion sentence (*proto.Sentence)
+// reply.Re:   the data sentences ([]*proto.Sentence), one per item
+// reply.Done: the final !done sentence (*proto.Sentence)
 
 // Iterate over results
 for _, re := range reply.Re {
@@ -432,9 +434,12 @@ fmt.Printf("Found %d records\n", len(reply.Re))
 
 ## Authentication
 
-`api.Dial` handles authentication automatically. It supports both methods:
+`Dial` logs in with the name and password you pass. It handles both login
+methods RouterOS uses:
 
-- **Post-6.43 (plaintext)**: Used by all modern RouterOS. Sends username and password directly.
-- **Pre-6.43 (MD5 challenge-response)**: Auto-detected. If the router responds with a challenge, the library computes the MD5 response automatically.
-
-No configuration needed: just pass username and password to `Dial`.
+- RouterOS 6.43 and later: the name and password are sent in the `/login`
+  command. Over plain TCP the password is readable on the network, so use TLS
+  (port 8729) where you can.
+- Before 6.43: the router answers with a challenge and the client replies with
+  an MD5 hash of the password and the challenge. The client detects this case
+  itself.

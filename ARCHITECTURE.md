@@ -1,55 +1,133 @@
-# go-routeros
+# Architecture
 
-> Go client library for MikroTik RouterOS. Supports both the REST API (v7+)
+go-routeros is a Go client library for MikroTik RouterOS. It has two
+independent packages, one per RouterOS interface:
 
-## Stack
+| Package | Talks to | Transport | RouterOS |
+|---|---|---|---|
+| `rest` | REST API (`/rest/...`) | HTTP/HTTPS | v7 only |
+| `api` | API Protocol | TCP/TLS, ports 8728/8729 | v6 and v7 |
 
-Go 1.26+ · stdlib only · no external dependencies
+The library code uses only the standard library. `testify` is used by the
+tests only. Both packages use functional options, return typed errors and take
+a `context.Context` on every call.
 
-## Packages
-
-| Package | Protocol | Transport | Port | RouterOS |
-|---------|----------|-----------|------|----------|
-| `rest` | REST API | HTTP/HTTPS | 80/443 | v7 only |
-| `api` | API Protocol | TCP/TLS | 8728/8729 | v6 & v7 |
-
-- **RouterOS v6** → use `api` (REST not available)
-- **RouterOS v7, simple CRUD** → use `rest`
-- **RouterOS v7, advanced** → use `api` (query filtering, streaming via `Listen`)
-
-Both packages share design patterns (functional options, typed errors, context
-support): switching between them is straightforward.
-
-## Build & Test
-
-```bash
-go build ./...
-go test ./...
-go test -cover ./...
-go vet ./...
-```
-
-## Project Structure
+## Layout
 
 ```
-api/              API Protocol client (v6 & v7)
-rest/             REST API client (v7 only)
-docs/             API documentation (REST_API.md, API_PROTOCOL.md)
-examples/         Usage examples
+go-routeros/
+├── api/                  API Protocol client
+│   ├── client.go         Client, Dial/DialContext, login, command methods, reader
+│   ├── listen.go         Listen and ListenReply (streaming commands)
+│   ├── options.go        WithProplist, WithQuery
+│   ├── reply.go          Reply
+│   ├── errors.go         DeviceError (!trap), FatalError (!fatal)
+│   ├── constant.go       Reply words, default ports
+│   ├── doc.go            Package documentation
+│   └── proto/            Wire format
+│       ├── sentence.go   Sentence, Pair, ParseWord
+│       ├── reader.go     Length-prefixed word decoding
+│       └── writer.go     Length-prefixed word encoding
+├── rest/                 REST API client
+│   ├── client.go         Client, NewClient, command methods, Decode
+│   ├── options.go        WithProplist, WithQuery, WithFilter
+│   ├── request.go        HTTP request building and sending
+│   ├── protocol.go       http/https selection, TLS fallback
+│   ├── errors.go         APIError
+│   └── constant.go       Constants
+├── example/              Runnable programs (api/..., rest/...)
+├── docs/                 User guides
+└── assets/               Logo and social preview image
 ```
 
-## Integration in CKT
+## `rest`
 
-Currently imported by `freeradius-api` for CoA kick dispatch. Adoption by
-`olt-executor` for MikroTik targets is a v2+ question.
+Each method maps to one HTTP request on `{scheme}://{host}/rest/{command}`:
 
-```go
-import "github.com/Cepat-Kilat-Teknologi/go-routeros/rest"
+| Method | HTTP | Options go to |
+|---|---|---|
+| `Print`, `Auth` | GET | URL query (`.proplist`, filters) |
+| `Remove` | DELETE | URL query |
+| `Run` | POST | JSON body (`.proplist`, `.query`) |
+| `Add` | PUT | not applied; payload sent as is |
+| `Set` | PATCH | not applied; payload sent as is |
+
+- The scheme comes from the host string: `https://` means HTTPS, anything else
+  means HTTP.
+- If an HTTPS request fails with a TLS handshake error, it is sent again over
+  plain HTTP (`sendRequest` in `request.go`). Callers who need TLS must make
+  sure HTTPS works on the router, or that plain `www` is disabled.
+- A non-2xx response becomes `*APIError` from RouterOS's JSON error body.
+  `204 No Content` returns `nil, nil`.
+- Results are `interface{}` from `encoding/json`; `Decode` re-encodes them
+  into a caller's struct.
+- The client holds no connection state and is safe for concurrent use like
+  `http.Client`.
+
+## `api`
+
+### Connecting
+
+`DialContext` opens TCP or TLS, then logs in. It tries the post-6.43 login
+(name and password in `/login`). If the router answers with a `ret`
+challenge, it falls back to the pre-6.43 MD5 challenge-response.
+`WithTimeout` bounds the dial and login only; after login, deadlines come from
+each call's context.
+
+### One connection, many commands
+
 ```
+goroutine A ─┐                       ┌─> pending["1"] ─> A's Reply
+goroutine B ─┼─ send (wsem) ─> conn ─┤
+Listen      ─┘                       └─> pending["3"] ─> ListenReply queue ─> Chan()
+                       readLoop reads every sentence and routes it by .tag
+```
+
+- Every command gets a new `.tag` and is stored in `Client.pending` **before**
+  it is written, so a fast reply cannot be lost.
+- Writes are serialized by `wsem`, a one-slot channel. A channel is used
+  instead of a mutex so that waiting for it can be canceled.
+- One goroutine, `readLoop`, starts on the first command. It reads each
+  sentence and gives it to the `pending` entry with the same tag: `!re` is
+  collected, `!trap` is kept, and `!done` completes the command. Sentences
+  for unknown tags (the rest of a canceled command, replies to `/cancel`) are
+  dropped. `!empty` (RouterOS 7.18+) is ignored.
+
+### Cancellation
+
+When a caller's context ends while it waits, `execute` returns at once and
+`cancelCommand` sends `/cancel =tag=...` in the background. The entry stays in
+`pending` so `readLoop` can consume the remaining replies. If a context ends
+halfway through writing a sentence, the stream would be corrupt, so the
+connection is closed instead.
+
+### Listen
+
+`Listen` registers a `ListenReply` instead of a plain request. `readLoop`
+appends `!re` sentences to its queue, and a `forward` goroutine moves them to
+the channel returned by `Chan()`. A slow receiver therefore never blocks
+`readLoop`. `Cancel` sends `/cancel`; the `interrupted` trap that follows is
+not reported as an error.
+
+### Failure
+
+`fail` and `shutdown` record the first cause in `Client.err`: `net.ErrClosed`
+after `Close`, a write error, a read error, or `*FatalError` after `!fatal`.
+Every waiting command and stream ends with that error, wrapped unless it is a
+`*FatalError`, and later calls fail at once. There is no automatic reconnect;
+callers dial a new client.
+
+### Wire format (`api/proto`)
+
+A sentence is a list of words followed by an empty word. Each word is
+prefixed by its length in 1 to 5 bytes. `Reader` and `Writer` handle this
+encoding; `Sentence` keeps the reply word (`!re`, `!done`, ...), the `.tag`,
+the attribute list and a map for lookups.
 
 ## Conventions
 
-- Conventional Commits, English: `feat(rest): add batch command support`
-- No `Co-Authored-By` trailers
-- Library: no env vars, no HTTP server, no `.env` files
-- Tested on RouterOS v7.15 (stable) and v6.49.19 (long-term)
+- Tests run against in-process mock servers; coverage must stay at 100%.
+- `golangci-lint` v2 with `.golangci.yml`; `make check` runs vet, lint and
+  tests.
+- Conventional Commits in English, e.g. `feat(api): ...`, `docs: ...`.
+- No environment variables, servers or config files: this is a library.

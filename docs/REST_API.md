@@ -4,7 +4,7 @@
 import "github.com/Cepat-Kilat-Teknologi/go-routeros/rest"
 ```
 
-The `rest` package communicates with RouterOS v7 devices over HTTP/HTTPS using the REST API.
+The `rest` package talks to the RouterOS v7 REST API over HTTP or HTTPS.
 
 ## Quick Start
 
@@ -22,7 +22,7 @@ import (
 
 func main() {
     // Create a client (credentials are stored, reused for every request)
-    client := rest.NewClient("192.168.88.1", "admin", "",
+    client := rest.NewClient("https://192.168.88.1", "admin", "password",
         rest.WithInsecureSkipVerify(true), // for self-signed certificates
     )
 
@@ -45,6 +45,25 @@ func main() {
     fmt.Println(string(data))
 }
 ```
+
+## Host and protocol
+
+The scheme in the host decides the protocol:
+
+| Host | Request goes to |
+|---|---|
+| `"https://192.168.88.1"` | `https://192.168.88.1/rest/...` (port 443) |
+| `"192.168.88.1"` or `"http://192.168.88.1"` | `http://192.168.88.1/rest/...` (port 80) |
+| `"https://192.168.88.1:8443"` | a custom port |
+
+`WithInsecureSkipVerify` only matters for `https://` hosts.
+
+**HTTP fallback:** if an HTTPS request fails with a TLS handshake error, the
+client sends it again over plain HTTP, including the credentials. Make sure
+HTTPS works on the router (see [TLS_SETUP.md](TLS_SETUP.md)), or disable the
+plain `www` service so the fallback cannot succeed.
+
+The client keeps no connection state and is safe for concurrent use.
 
 ## Client Options
 
@@ -188,12 +207,13 @@ result, err = client.Run(ctx, "export", payload)
 
 ## Error Handling
 
-Errors from RouterOS are returned as `*rest.APIError`, which you can type-assert:
+Errors from RouterOS are returned as `*rest.APIError`:
 
 ```go
 result, err := client.Print(ctx, "ip/address")
 if err != nil {
-    if apiErr, ok := err.(*rest.APIError); ok {
+    var apiErr *rest.APIError
+    if errors.As(err, &apiErr) {
         fmt.Printf("Status: %d\n", apiErr.StatusCode)   // 404
         fmt.Printf("Message: %s\n", apiErr.Message)     // "Not Found"
         fmt.Printf("Detail: %s\n", apiErr.Detail)       // "no such command or directory"
@@ -248,4 +268,4 @@ for _, addr := range addresses {
 }
 ```
 
-This eliminates the manual `json.Marshal` / `json.Unmarshal` pattern.
+`Decode` marshals the result back to JSON and unmarshals it into your type, so you do not have to.

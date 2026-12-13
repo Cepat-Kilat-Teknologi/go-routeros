@@ -6,20 +6,12 @@ Fixes #<issue>
 ## Why
 
 ## How it was tested
-<!-- `make check` passes; coverage stays at 100% -->
+<!-- `make check` passes and coverage stays at 100%. Mention any RouterOS version you ran it against. -->
 
-## Risk class and rollback
-<!-- risk:low | risk:standard | risk:high; rollback plan required for risk:high.
-     Call out any breaking change to the public API. -->
+## Breaking changes
+<!-- None, or what changes for users of the public API -->
 
-## Target environment(s)
-<!-- Library: not applicable, or list the Go / RouterOS versions affected -->
-
-## Database impact
-<!-- none (library) -->
-
-## Deploy order (cross-repo only)
-<!-- Consumers that must bump this module, if any -->
-
-## Docs updated
-- [ ] README / CHANGELOG / godoc / examples
+## Checklist
+- [ ] Tests added or updated
+- [ ] Docs updated (README, docs/, godoc, examples) if behavior changed
+- [ ] CHANGELOG.md entry under [Unreleased]

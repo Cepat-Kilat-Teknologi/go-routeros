@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Documentation: shorter README, a new ARCHITECTURE.md, and the `rest` HTTPS-to-HTTP fallback is now documented in docs/REST_API.md and SECURITY.md.
+- SECURITY.md: report vulnerabilities through GitHub private vulnerability reporting.
+
 ## [0.4.0] - 2026-12-13
 
 ### Added
@@ -129,3 +134,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - GitHub Actions workflow (Go 1.21/1.22/1.23, Ubuntu/macOS/Windows)
 - 100% test coverage across all packages
 - golangci-lint integration
+
+[Unreleased]: https://github.com/Cepat-Kilat-Teknologi/go-routeros/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/Cepat-Kilat-Teknologi/go-routeros/compare/v0.3.0...v0.4.0
+[0.3.0]: https://github.com/Cepat-Kilat-Teknologi/go-routeros/compare/v0.2.0...v0.3.0
+[0.2.0]: https://github.com/Cepat-Kilat-Teknologi/go-routeros/releases/tag/v0.2.0

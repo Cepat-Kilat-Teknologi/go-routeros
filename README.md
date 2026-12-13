@@ -10,26 +10,17 @@
 [![codecov](https://codecov.io/gh/Cepat-Kilat-Teknologi/go-routeros/graph/badge.svg)](https://codecov.io/gh/Cepat-Kilat-Teknologi/go-routeros)
 [![Release](https://img.shields.io/github/v/release/Cepat-Kilat-Teknologi/go-routeros)](https://github.com/Cepat-Kilat-Teknologi/go-routeros/releases)
 [![Go version](https://img.shields.io/github/go-mod/go-version/Cepat-Kilat-Teknologi/go-routeros)](go.mod)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-Go client library for [MikroTik RouterOS](https://mikrotik.com/). Supports both the **REST API** (RouterOS v7+) and the **API Protocol** (RouterOS v6 & v7). Tested on real hardware with full TLS support.
+Go client for [MikroTik RouterOS](https://mikrotik.com/): the **REST API** (RouterOS v7) and the binary **API Protocol** (RouterOS v6 and v7), with TLS on both. The library code uses only the standard library.
 
-## Why this library
+## Features
 
-- **Both RouterOS APIs in one module:** `rest` for the v7 REST API and `api` for the binary API Protocol on v6 and v7, with the same option and error patterns.
-- **Context everywhere:** every call takes a `context.Context`. Canceling it sends `/cancel` for that command and the connection stays usable; `api.DialContext` also bounds the connect and login.
-- **Safe for concurrent use:** goroutines share one `api.Client`; each reply is matched to its command by `.tag`.
-- **Streaming with `Listen`:** follow `/interface/listen`, `/log/listen` or `/interface/monitor-traffic` on a channel. `Cancel` sends `/cancel` and waits for the router, so the same connection keeps working.
-- **TLS** on both APIs (8729 and HTTPS), and 100% test coverage.
-
-## Tested On
-
-| RouterOS | Version | API (8728) | API-SSL (8729) | REST HTTP (80) | REST HTTPS (443) |
-|----------|---------|:----------:|:--------------:|:--------------:|:----------------:|
-| **v7** | 7.15 (stable) | :white_check_mark: | :white_check_mark: | :white_check_mark: | :white_check_mark: |
-| **v6** | 6.49.19 (long-term) | :white_check_mark: | :white_check_mark: | - | - |
-| **v7** | 7.25.3 (CHR, arm64) | :white_check_mark: | :white_check_mark: | - | - |
-| **v6** | 6.49.24 (CHR, x86_64) | :white_check_mark: | - | - | - |
+- Both RouterOS interfaces in one module, with the same options and error types: `rest` for the v7 REST API, `api` for the API Protocol on v6 and v7.
+- Every call takes a `context.Context`. Canceling it sends `/cancel` to the router, and the connection stays usable.
+- One `api.Client` can be shared by many goroutines. Each command carries its own `.tag`, so replies never get mixed up.
+- `Listen` streams `/interface/listen`, `/log/listen` or `/interface/monitor-traffic` on a channel.
+- 100% test coverage, and tested against real routers and CHR (see [Tested on](#tested-on)).
 
 ## Install
 
@@ -37,221 +28,115 @@ Go client library for [MikroTik RouterOS](https://mikrotik.com/). Supports both 
 go get github.com/Cepat-Kilat-Teknologi/go-routeros
 ```
 
-Requires Go 1.26.11 or later (the minimum that includes the fix for [GO-2026-6859](https://pkg.go.dev/vuln/GO-2026-6859)).
+Requires Go 1.26.11 or later.
 
-## Which Package to Use?
+## Which package?
 
-| Package | Protocol | Transport | Port | RouterOS Version |
-|---|---|---|---|---|
-| `rest` | [REST API](https://help.mikrotik.com/docs/space/ROS/2555940/REST+API) | HTTP/HTTPS | 80/443 | v7 only |
-| `api` | [API Protocol](https://help.mikrotik.com/docs/space/ROS/2555940/API) | TCP/TLS | 8728/8729 | v6 & v7 |
+| Package | Protocol | Port | RouterOS |
+|---|---|---|---|
+| `api` | [API Protocol](https://manual.mikrotik.com/docs/developer-guides/api/) (TCP/TLS) | 8728 / 8729 | v6 and v7 |
+| `rest` | [REST API](https://manual.mikrotik.com/docs/developer-guides/rest-api/) (HTTP/HTTPS) | 80 / 443 | v7 only |
 
-- **RouterOS v6** &rarr; Use `api` (REST API is not available in v6)
-- **RouterOS v7, simple CRUD** &rarr; Use `rest` (simpler HTTP-based approach)
-- **RouterOS v7, advanced features** &rarr; Use `api` (more powerful query filtering, streaming with `Listen`)
+Use `api` for RouterOS v6, for streaming, or for many commands over one connection. Use `rest` for simple CRUD on v7.
 
-Both packages follow the same design patterns (functional options, typed errors, context support), so switching between them is straightforward.
-
----
-
-## REST API Quick Start (v7)
-
-Full documentation: **[docs/REST_API.md](docs/REST_API.md)**
+## Quick start: `api`
 
 ```go
-import "github.com/Cepat-Kilat-Teknologi/go-routeros/rest"
-
-client := rest.NewClient("192.168.88.1", "admin", "",
-    rest.WithInsecureSkipVerify(true),
-)
-ctx := context.Background()
-
-// Auth
-info, err := client.Auth(ctx)
-
-// Print
-result, err := client.Print(ctx, "ip/address",
-    rest.WithProplist("address", "interface"),
-)
-
-// Add
-payload, _ := json.Marshal(map[string]string{
-    "address": "10.0.0.1/24", "interface": "ether1",
-})
-result, err := client.Add(ctx, "ip/address", payload)
-
-// Remove
-_, err := client.Remove(ctx, "ip/address/*1")
-```
-
-**Client Options:** `WithInsecureSkipVerify`, `WithTimeout`, `WithHTTPClient`
-**Request Options:** `WithProplist`, `WithQuery`, `WithFilter`
-**Error Type:** `*rest.APIError` with `StatusCode`, `Message`, `Detail`
-
----
-
-## API Protocol Quick Start (v6 & v7)
-
-Full documentation: **[docs/API_PROTOCOL.md](docs/API_PROTOCOL.md)**
-
-```go
-import "github.com/Cepat-Kilat-Teknologi/go-routeros/api"
-
-client, err := api.Dial("192.168.88.1", "admin", "")
+client, err := api.Dial("192.168.88.1", "admin", "password")
 if err != nil {
     log.Fatal(err)
 }
 defer client.Close()
 ctx := context.Background()
 
-// Auth
-reply, err := client.Auth(ctx)
-fmt.Println("Platform:", reply.Re[0].Map["platform"])
-
-// Print with proplist and query
-reply, err = client.Print(ctx, "/interface",
+// Print with a property list and a query
+reply, err := client.Print(ctx, "/interface",
     api.WithProplist("name", "type"),
-    api.WithQuery("?type=ether", "?type=vlan", "?#|"),
+    api.WithQuery("?type=ether"),
 )
+for _, re := range reply.Re {
+    fmt.Println(re.Map["name"], re.Map["type"])
+}
 
-// Add
+// Add returns the new item's ID
 reply, err = client.Add(ctx, "/ip/address", map[string]string{
     "address": "10.0.0.1/24", "interface": "ether1",
 })
 id, _ := reply.Done.Get("ret")
 
-// Set
-_, err = client.Set(ctx, "/ip/address", map[string]string{
-    ".id": id, "comment": "Updated via API",
-})
-
-// Remove
-_, err = client.Remove(ctx, "/ip/address", id)
-
-// Listen: stream changes until ctx is canceled
+// Stream changes until ctx is canceled
 l, err := client.Listen(ctx, "/interface/listen", nil)
 for sen := range l.Chan() {
     fmt.Println(sen.Map["name"], sen.Map["running"])
 }
-err = l.Err()
 ```
 
-**Client Options:** `WithTLS`, `WithTLSConfig`, `WithTimeout`
-**Request Options:** `WithProplist`, `WithQuery`
-**Error Types:** `*api.DeviceError` (trap), `*api.FatalError` (fatal)
-**Concurrency:** a `Client` is safe for use by many goroutines; commands and `Listen` streams share one connection
-**Authentication:** Auto-detects post-6.43 (plaintext) and pre-6.43 (MD5 challenge-response)
+Errors from the router are `*api.DeviceError` (`!trap`) and `*api.FatalError` (`!fatal`). Use `api.WithTLS(true)` or `api.WithTLSConfig(...)` for API-SSL on port 8729.
 
----
+Full guide: [docs/API_PROTOCOL.md](docs/API_PROTOCOL.md)
 
-## TLS/SSL Setup
-
-For secure connections via API-SSL (port 8729) or REST HTTPS (port 443), certificates must be configured on the router.
-
-Full guide: **[docs/TLS_SETUP.md](docs/TLS_SETUP.md)**
-
-Quick summary:
-
-```routeros
-# Generate CA and server certificate
-/certificate add name=local-ca common-name=local-ca key-usage=key-cert-sign,crl-sign key-size=2048 days-valid=3650
-/certificate sign local-ca ca-crl-host=192.168.88.1
-/certificate add name=server common-name=server key-size=2048 days-valid=3650 subject-alt-name=IP:192.168.88.1
-/certificate sign server ca=local-ca
-
-# Assign to services and enable
-/ip service set api-ssl certificate=server disabled=no
-/ip service set www-ssl certificate=server disabled=no
-```
+## Quick start: `rest`
 
 ```go
-// API Protocol with TLS
-client, err := api.Dial("192.168.88.1", "admin", "password",
-    api.WithTLSConfig(&tls.Config{InsecureSkipVerify: true}),
-)
-
-// REST API with HTTPS
 client := rest.NewClient("https://192.168.88.1", "admin", "password",
-    rest.WithInsecureSkipVerify(true),
+    rest.WithInsecureSkipVerify(true), // self-signed certificate
 )
+ctx := context.Background()
+
+result, err := client.Print(ctx, "ip/address",
+    rest.WithProplist("address", "interface"),
+)
+
+payload, _ := json.Marshal(map[string]string{
+    "address": "10.0.0.1/24", "interface": "ether1",
+})
+result, err = client.Add(ctx, "ip/address", payload)
 ```
 
----
+A host without `https://` uses plain HTTP. Errors from the router are `*rest.APIError`, and `rest.Decode` turns a result into your own struct.
 
-## Project Structure
+Full guide: [docs/REST_API.md](docs/REST_API.md)
 
-```
-go-routeros/
-├── rest/                   # REST API client (v7, HTTP/HTTPS)
-│   ├── client.go           #   Client, NewClient, CRUD methods
-│   ├── options.go          #   WithProplist, WithQuery, WithFilter
-│   ├── errors.go           #   APIError
-│   ├── request.go          #   HTTP request internals
-│   ├── protocol.go         #   Protocol detection, TLS retry
-│   └── constant.go         #   Constants
-│
-├── api/                    # API Protocol client (v6 & v7, TCP)
-│   ├── client.go           #   Client, Dial, Close, login, CRUD methods
-│   ├── options.go          #   WithProplist, WithQuery
-│   ├── errors.go           #   DeviceError, FatalError
-│   ├── reply.go            #   Reply struct
-│   ├── constant.go         #   Constants
-│   └── proto/              #   Wire protocol (binary encoding)
-│       ├── sentence.go     #     Sentence, Pair, ParseWord
-│       ├── reader.go       #     Length-prefix decoding
-│       └── writer.go       #     Length-prefix encoding
-│
-├── example/
-│   ├── rest/               #   REST API examples (v7)
-│   │   ├── basic/          #     Auth, Print, Add, Remove
-│   │   ├── proplist/       #     Proplist filtering
-│   │   ├── query/          #     Complex query filtering (POST)
-│   │   └── filter/         #     URL parameter filtering (GET)
-│   └── api/                #   API Protocol examples (v6 & v7)
-│       ├── basic/          #     Dial, Auth, Print, Add, Remove
-│       ├── proplist/       #     Proplist filtering
-│       ├── query/          #     Stack-based query filtering
-│       ├── set/            #     Full CRUD cycle
-│       ├── error-handling/ #     DeviceError and FatalError handling
-│       ├── listen/         #     Stream interface changes until Ctrl+C
-│       ├── concurrent/     #     Goroutines and a Listen on one client
-│       └── tls/            #     TLS connection with certificate
-│
-├── docs/
-│   ├── REST_API.md         #   Full REST API documentation
-│   ├── API_PROTOCOL.md     #   Full API Protocol documentation
-│   ├── TLS_SETUP.md        #   TLS/SSL certificate setup guide
-│   └── MIGRATION.md        #   Migration from routerosv7-restfull-api
-│
-├── go.mod
-├── CHANGELOG.md
-├── CONTRIBUTING.md
-├── SECURITY.md
-├── LICENSE                  # MIT
-└── README.md
-```
+## Examples
+
+Runnable programs in [`example/`](example/). Change the address and credentials, then `go run ./example/api/basic`.
+
+| `api` | `rest` |
+|---|---|
+| [basic](example/api/basic/main.go), [proplist](example/api/proplist/main.go), [query](example/api/query/main.go), [set](example/api/set/main.go) | [basic](example/rest/basic/main.go), [proplist](example/rest/proplist/main.go) |
+| [error-handling](example/api/error-handling/main.go), [tls](example/api/tls/main.go) | [query](example/rest/query/main.go) (POST) |
+| [listen](example/api/listen/main.go), [concurrent](example/api/concurrent/main.go) | [filter](example/rest/filter/main.go) (GET) |
 
 ## Documentation
 
-| Document | Description |
+| Document | Contents |
 |---|---|
-| [docs/REST_API.md](docs/REST_API.md) | Full REST API reference: client options, CRUD, queries, error handling |
-| [docs/API_PROTOCOL.md](docs/API_PROTOCOL.md) | Full API Protocol reference: dial options, queries, replies, auth |
-| [docs/TLS_SETUP.md](docs/TLS_SETUP.md) | RouterOS certificate setup guide: CA, server cert, service config |
-| [docs/MIGRATION.md](docs/MIGRATION.md) | Migration guide from routerosv7-restfull-api |
-| [CHANGELOG.md](CHANGELOG.md) | Version history |
-| [CONTRIBUTING.md](CONTRIBUTING.md) | Contribution guidelines and integration testing |
-| [SECURITY.md](SECURITY.md) | Security policy and best practices |
+| [docs/API_PROTOCOL.md](docs/API_PROTOCOL.md) | `api` package: options, queries, cancellation, concurrency, Listen, errors |
+| [docs/REST_API.md](docs/REST_API.md) | `rest` package: options, CRUD, filters, errors, decoding |
+| [docs/TLS_SETUP.md](docs/TLS_SETUP.md) | Creating certificates on RouterOS for API-SSL and HTTPS |
+| [docs/MIGRATION.md](docs/MIGRATION.md) | Moving from `routerosv7-restfull-api` |
+| [ARCHITECTURE.md](ARCHITECTURE.md) | How the packages work inside |
+| [CHANGELOG.md](CHANGELOG.md) | Release history |
+
+API reference: [pkg.go.dev](https://pkg.go.dev/github.com/Cepat-Kilat-Teknologi/go-routeros)
+
+## Tested on
+
+| RouterOS | Device | API (8728) | API-SSL (8729) | REST HTTP | REST HTTPS |
+|---|---|:-:|:-:|:-:|:-:|
+| 7.15 (stable) | CHR x86_64 | ✅ | ✅ | ✅ | ✅ |
+| 6.49.19 (long-term) | x86 | ✅ | ✅ | - | - |
+| 7.25.3 | CHR arm64 | ✅ | ✅ | - | - |
+| 6.49.24 | CHR x86_64 | ✅ | - | - | - |
+
+A dash means not tested on that version; REST does not exist on v6.
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines.
+Issues and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md); `make check` runs vet, lint and the tests.
 
-```bash
-go test ./... -cover   # Run tests (100% coverage required)
-go vet ./...           # Static analysis
-```
+Report security problems privately as described in [SECURITY.md](SECURITY.md).
 
 ## License
 
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
+[MIT](LICENSE)
