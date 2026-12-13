@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- `api.DialContext`: dial and log in with a context; canceling it aborts the connect or the login handshake. `api.Dial` now calls `DialContext(context.Background(), ...)`.
+
+### Fixed
+
+- `api.WithProplist` now takes effect. It was sent as `.proplist=...` instead of `=.proplist=...`, which RouterOS ignores, so replies always had every property. Code that reads a property it did not list, such as `.id`, must add it to the list.
+- `api` commands now stop when their context is canceled, not only when its deadline passes. A canceled command returns an error wrapping `context.Canceled`; a context that is already done returns before anything is sent.
+- README and CONTRIBUTING stated Go 1.21 as the minimum; `go.mod` has required Go 1.26.11 since #22.
+
 ## [0.2.0] - 2026-04-07
 
 ### Added

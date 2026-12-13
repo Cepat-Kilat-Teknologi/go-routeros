@@ -21,7 +21,7 @@ Go client library for [MikroTik RouterOS](https://mikrotik.com/). Supports both 
 go get github.com/Cepat-Kilat-Teknologi/go-routeros
 ```
 
-Requires Go 1.21 or later.
+Requires Go 1.26.11 or later (the minimum that includes the fix for [GO-2026-6859](https://pkg.go.dev/vuln/GO-2026-6859)).
 
 ## Which Package to Use?
 

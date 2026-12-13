@@ -19,7 +19,7 @@ Thank you for your interest in contributing to go-routeros! This document provid
 
 ### Prerequisites
 
-- Go 1.21 or later
+- Go 1.26.11 or later
 - Make (optional, for convenience commands)
 
 ### Running Tests

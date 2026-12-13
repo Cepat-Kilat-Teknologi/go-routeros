@@ -33,5 +33,5 @@ func TestCollectRequestOptions_Combined(t *testing.T) {
 
 func TestProplistWord(t *testing.T) {
 	result := proplistWord([]string{"address", "interface"})
-	assert.Equal(t, ".proplist=address,interface", result)
+	assert.Equal(t, "=.proplist=address,interface", result)
 }

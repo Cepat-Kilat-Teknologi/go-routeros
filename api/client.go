@@ -127,6 +127,17 @@ func newClientFromConn(conn net.Conn) *Client {
 //	    api.WithTLSConfig(&tls.Config{InsecureSkipVerify: true}),
 //	)
 func Dial(address, username, password string, opts ...ClientOption) (*Client, error) {
+	return DialContext(context.Background(), address, username, password, opts...)
+}
+
+// DialContext is like Dial but takes a context. Canceling ctx aborts the
+// connection attempt and the login handshake; it has no effect on the
+// returned Client once DialContext has returned.
+func DialContext(ctx context.Context, address, username, password string, opts ...ClientOption) (*Client, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("routeros: dial: %w", err)
+	}
+
 	// Apply all functional options to the configuration.
 	cfg := &clientConfig{}
 	for _, opt := range opts {
@@ -148,9 +159,10 @@ func Dial(address, username, password string, opts ...ClientOption) (*Client, er
 		if tlsCfg == nil {
 			tlsCfg = &tls.Config{} // use default TLS config if none provided
 		}
-		conn, err = tls.DialWithDialer(&dialer, "tcp", addr, tlsCfg)
+		tlsDialer := tls.Dialer{NetDialer: &dialer, Config: tlsCfg}
+		conn, err = tlsDialer.DialContext(ctx, "tcp", addr)
 	} else {
-		conn, err = dialer.Dial("tcp", addr)
+		conn, err = dialer.DialContext(ctx, "tcp", addr)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("routeros: dial %s: %w", addr, err)
@@ -169,7 +181,14 @@ func Dial(address, username, password string, opts ...ClientOption) (*Client, er
 	}
 
 	// Perform authentication. On failure, close the connection immediately.
-	if err := c.login(username, password); err != nil {
+	// Canceling ctx during login unblocks the handshake.
+	stop := watchContext(ctx, conn)
+	err = c.login(username, password)
+	if cerr := stop(); cerr != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("routeros: login: %w", cerr)
+	}
+	if err != nil {
 		_ = conn.Close()
 		return nil, err
 	}
@@ -355,6 +374,10 @@ func (c *Client) readReply() (*Reply, error) {
 func (c *Client) execute(ctx context.Context, command string, params map[string]string, opts ...RequestOption) (*Reply, error) {
 	reqOpts := collectRequestOptions(opts...)
 
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("routeros: %w", err)
+	}
+
 	// Apply the context deadline to the TCP connection.
 	// This ensures that both the write and read operations will time out
 	// if the context deadline is exceeded.
@@ -363,13 +386,53 @@ func (c *Client) execute(ctx context.Context, command string, params map[string]
 		defer func() { _ = c.conn.SetDeadline(time.Time{}) }()
 	}
 
+	// Unblock pending I/O if ctx is canceled before the reply arrives.
+	stop := watchContext(ctx, c.conn)
+
 	// Send the command sentence to the router.
 	if err := c.sendCommand(command, params, reqOpts); err != nil {
+		if cerr := stop(); cerr != nil {
+			return nil, fmt.Errorf("routeros: send: %w", cerr)
+		}
 		return nil, fmt.Errorf("routeros: send: %w", err)
 	}
 
-	// Read and return the complete reply.
-	return c.readReply()
+	// Read the complete reply.
+	reply, err := c.readReply()
+	if cerr := stop(); cerr != nil {
+		return nil, fmt.Errorf("routeros: %w", cerr)
+	}
+	return reply, err
+}
+
+// watchContext unblocks reads and writes on conn when ctx is canceled, by
+// moving the connection deadline into the past. The returned stop function
+// ends the watch and reports ctx.Err() if the cancellation interrupted I/O;
+// after a cancellation the connection is in an undefined protocol state and
+// should be closed.
+func watchContext(ctx context.Context, conn net.Conn) (stop func() error) {
+	if ctx.Done() == nil {
+		return func() error { return nil }
+	}
+	done := make(chan struct{})
+	result := make(chan bool, 1) // true if the watcher canceled the I/O
+	go func() {
+		select {
+		case <-ctx.Done():
+			_ = conn.SetDeadline(time.Unix(1, 0))
+			result <- true
+		case <-done:
+			result <- false
+		}
+	}()
+	return func() error {
+		close(done)
+		// Wait for the watcher so it can't touch the deadline after stop returns.
+		if <-result {
+			return ctx.Err()
+		}
+		return nil
+	}
 }
 
 // Auth verifies the connection by querying system resource info.
