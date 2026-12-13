@@ -25,3 +25,6 @@ coverage*.out
 .claude/HANDOFF.md
 .claude/tasks/
 .claude/settings.local.json
+
+# Social preview image (uploaded in repo settings)
+!assets/social-preview.png
