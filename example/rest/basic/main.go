@@ -30,8 +30,8 @@ type SystemResource struct {
 }
 
 func main() {
-	client := rest.NewClient("192.168.88.1", "admin", "",
-		rest.WithInsecureSkipVerify(true),
+	client := rest.NewClient("https://192.168.88.1", "admin", "",
+		rest.WithInsecureSkipVerify(true), // self-signed certificate
 	)
 	ctx := context.Background()
 

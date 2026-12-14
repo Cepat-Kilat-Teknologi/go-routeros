@@ -18,6 +18,6 @@ const (
 	MethodDelete = "DELETE"
 
 	// tlsHandshakeFailure is the error substring that indicates a TLS handshake failure.
-	// Used to detect when a connection should be retried over plain HTTP.
+	// With WithHTTPFallback, such a request is retried over plain HTTP.
 	tlsHandshakeFailure = "tls: handshake failure"
 )

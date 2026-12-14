@@ -54,9 +54,9 @@ Each method maps to one HTTP request on `{scheme}://{host}/rest/{command}`:
 
 - The scheme comes from the host string: `https://` means HTTPS, anything else
   means HTTP.
-- If an HTTPS request fails with a TLS handshake error, it is sent again over
-  plain HTTP (`sendRequest` in `request.go`). Callers who need TLS must make
-  sure HTTPS works on the router, or that plain `www` is disabled.
+- A TLS handshake error is returned to the caller. Only with
+  `WithHTTPFallback(true)` is the request sent again over plain HTTP
+  (`sendRequest` in `request.go`).
 - A non-2xx response becomes `*APIError` from RouterOS's JSON error body.
   `204 No Content` returns `nil, nil`.
 - Results are `interface{}` from `encoding/json`; `Decode` re-encodes them

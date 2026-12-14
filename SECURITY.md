@@ -32,10 +32,10 @@ This library handles router credentials and talks to network devices.
 - **Use TLS.** See [docs/TLS_SETUP.md](docs/TLS_SETUP.md).
   - `api`: `api.WithTLS(true)` or `api.WithTLSConfig(&tls.Config{...})` (port 8729).
   - `rest`: pass a host starting with `https://`. A host without it uses plain HTTP.
-- **Know the `rest` HTTP fallback.** If an HTTPS request fails with a TLS
-  handshake error, the `rest` client sends it again over plain HTTP, with the
-  credentials. Make sure HTTPS works on the router, or disable the `www`
-  service so the fallback cannot succeed.
+- **Leave `rest.WithHTTPFallback` off.** With it, a request whose HTTPS
+  handshake fails is sent again over plain HTTP, credentials included, and
+  anyone who can break the handshake can force that. It is off by default
+  since v0.5.0; earlier versions always did this retry.
 - **Verify certificates in production.** Trust the router's CA instead of
   using `InsecureSkipVerify`.
 - **Disable plaintext services** (`api` on 8728, `www` on 80) once TLS works.

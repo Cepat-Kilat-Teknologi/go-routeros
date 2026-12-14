@@ -10,8 +10,8 @@
 //
 // Usage:
 //
-//	client := rest.NewClient("192.168.88.1", "admin", "password",
-//	    rest.WithInsecureSkipVerify(true),
+//	client := rest.NewClient("https://192.168.88.1", "admin", "password",
+//	    rest.WithInsecureSkipVerify(true), // self-signed certificate
 //	)
 //	result, err := client.Print(ctx, "ip/address")
 package rest
@@ -40,6 +40,7 @@ type Client struct {
 	insecureSkipVerify bool          // skip TLS certificate verification (for self-signed certs)
 	timeout            time.Duration // HTTP client timeout for each request
 	httpClient         *http.Client  // custom HTTP client (overrides other settings if set)
+	httpFallback       bool          // retry over plain HTTP when the HTTPS handshake fails
 }
 
 // NewClient creates a new RouterOS REST API client.
@@ -49,7 +50,7 @@ type Client struct {
 //
 // Example:
 //
-//	client := rest.NewClient("192.168.88.1", "admin", "password",
+//	client := rest.NewClient("https://192.168.88.1", "admin", "password",
 //	    rest.WithInsecureSkipVerify(true),
 //	    rest.WithTimeout(30 * time.Second),
 //	)
@@ -81,6 +82,17 @@ func WithInsecureSkipVerify(skip bool) ClientOption {
 func WithTimeout(d time.Duration) ClientOption {
 	return func(c *Client) {
 		c.timeout = d
+	}
+}
+
+// WithHTTPFallback makes the client retry a request over plain HTTP when the
+// HTTPS handshake fails, for example on a router whose www-ssl service has no
+// certificate. The retry sends the credentials and the request unencrypted,
+// so enable it only on trusted networks. It is off by default: a failed
+// handshake is returned as an error.
+func WithHTTPFallback(enabled bool) ClientOption {
+	return func(c *Client) {
+		c.httpFallback = enabled
 	}
 }
 
@@ -206,8 +218,9 @@ func (c *Client) execute(ctx context.Context, method, command string, payload []
 		Password: c.password,
 	}
 
-	// Execute the HTTP request. On TLS failure, retries over plain HTTP.
-	response, err := sendRequest(httpClient, request, config)
+	// Execute the HTTP request. With WithHTTPFallback, a failed HTTPS
+	// handshake is retried over plain HTTP.
+	response, err := sendRequest(httpClient, request, config, c.httpFallback)
 	if err != nil {
 		return nil, err
 	}

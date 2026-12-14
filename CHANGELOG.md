@@ -7,8 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `rest.WithHTTPFallback`: retry a request over plain HTTP when the HTTPS handshake fails. Off by default.
+
 ### Changed
 
+- **Breaking:** the `rest` client no longer retries over plain HTTP when the HTTPS handshake fails; the call returns the handshake error. The retry sent the credentials unencrypted, and anyone on the path could trigger it by breaking the handshake. Pass `rest.WithHTTPFallback(true)` to get the old behavior.
+- `example/api/tls` verifies the router's certificate against a CA file (`-ca`) or the system roots, instead of falling back to `InsecureSkipVerify`.
+- REST examples use `https://` hosts.
 - Documentation: shorter README, a new ARCHITECTURE.md, and the `rest` HTTPS-to-HTTP fallback is now documented in docs/REST_API.md and SECURITY.md.
 - SECURITY.md: report vulnerabilities through GitHub private vulnerability reporting.
 

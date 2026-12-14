@@ -2,10 +2,14 @@
 package rest
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -416,4 +420,80 @@ func TestClient_cleanHost(t *testing.T) {
 			assert.Equal(t, tt.expected, cleanHost(tt.input))
 		})
 	}
+}
+
+func TestNewClient_HTTPFallback(t *testing.T) {
+	assert.False(t, NewClient("https://192.168.88.1", "admin", "").httpFallback, "off by default")
+	assert.True(t, NewClient("https://192.168.88.1", "admin", "", WithHTTPFallback(true)).httpFallback)
+}
+
+// handshakeFailServer answers a TLS ClientHello with a fatal
+// handshake_failure alert, the way a router does when www-ssl has no usable
+// certificate, and answers plain HTTP requests with a JSON body. It counts
+// the plain HTTP requests it serves.
+func handshakeFailServer(t *testing.T) (addr string, plainRequests *atomic.Int32, lastBody *atomic.Value) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ln.Close() })
+
+	plainRequests = &atomic.Int32{}
+	lastBody = &atomic.Value{}
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				br := bufio.NewReader(conn)
+				first, err := br.Peek(1)
+				if err != nil {
+					return
+				}
+				if first[0] == 0x16 { // TLS handshake record
+					// Alert record: fatal (2), handshake_failure (40).
+					_, _ = conn.Write([]byte{0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28})
+					return
+				}
+				req, err := http.ReadRequest(br)
+				if err != nil {
+					return
+				}
+				b, _ := io.ReadAll(req.Body)
+				lastBody.Store(string(b))
+				plainRequests.Add(1)
+				body := `{"via":"http"}`
+				_, _ = io.WriteString(conn, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"+
+					"Content-Length: 14\r\nConnection: close\r\n\r\n"+body)
+			}(conn)
+		}
+	}()
+	return ln.Addr().String(), plainRequests, lastBody
+}
+
+func TestClient_HandshakeFailure_NoFallbackByDefault(t *testing.T) {
+	addr, plain, _ := handshakeFailServer(t)
+	c := NewClient("https://"+addr, "admin", "secret")
+
+	_, err := c.Print(context.Background(), "system/resource")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), tlsHandshakeFailure)
+	assert.Zero(t, plain.Load(), "nothing may be sent over plain HTTP")
+}
+
+func TestClient_HandshakeFailure_WithHTTPFallback(t *testing.T) {
+	addr, plain, body := handshakeFailServer(t)
+	c := NewClient("https://"+addr, "admin", "secret", WithHTTPFallback(true))
+
+	result, err := c.Print(context.Background(), "system/resource")
+	require.NoError(t, err)
+	assert.Equal(t, map[string]interface{}{"via": "http"}, result)
+	assert.Equal(t, int32(1), plain.Load())
+
+	// A request with a body arrives whole after the retry.
+	_, err = c.Add(context.Background(), "ip/address", []byte(`{"address":"10.0.0.1/24"}`))
+	require.NoError(t, err)
+	assert.Equal(t, `{"address":"10.0.0.1/24"}`, body.Load())
 }
