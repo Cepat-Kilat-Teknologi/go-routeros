@@ -58,10 +58,13 @@ The scheme in the host decides the protocol:
 
 `WithInsecureSkipVerify` only matters for `https://` hosts.
 
-**HTTP fallback:** if an HTTPS request fails with a TLS handshake error, the
-client sends it again over plain HTTP, including the credentials. Make sure
-HTTPS works on the router (see [TLS_SETUP.md](TLS_SETUP.md)), or disable the
-plain `www` service so the fallback cannot succeed.
+If the HTTPS handshake fails, for example because the router's `www-ssl`
+service has no certificate, the call returns the handshake error. Set up a
+certificate as described in [TLS_SETUP.md](TLS_SETUP.md).
+
+`WithHTTPFallback(true)` makes the client retry such a request over plain
+HTTP instead. The retry sends the credentials and the request unencrypted, so
+use it only on a trusted network. Before v0.5.0 this retry was always on.
 
 The client keeps no connection state and is safe for concurrent use.
 
@@ -74,6 +77,7 @@ client := rest.NewClient(host, username, password,
     rest.WithInsecureSkipVerify(true),        // skip TLS cert verification (self-signed)
     rest.WithTimeout(30 * time.Second),       // HTTP client timeout
     rest.WithHTTPClient(customHTTPClient),    // use your own *http.Client
+    rest.WithHTTPFallback(true),              // retry over HTTP if HTTPS fails (unsafe)
 )
 ```
 
@@ -82,6 +86,7 @@ client := rest.NewClient(host, username, password,
 | `WithInsecureSkipVerify(bool)` | Skip TLS certificate verification | `false` (secure) |
 | `WithTimeout(time.Duration)` | HTTP client timeout | No timeout |
 | `WithHTTPClient(*http.Client)` | Override the entire HTTP client | Auto-created |
+| `WithHTTPFallback(bool)` | Retry over plain HTTP when the HTTPS handshake fails. Sends credentials unencrypted | `false` |
 
 ## Retrieving Data (Print)
 

@@ -238,7 +238,7 @@ func TestSendRequest_Success(t *testing.T) {
 		URL:    server.URL,
 		Method: "GET",
 	}
-	resp, err := sendRequest(server.Client(), req, config)
+	resp, err := sendRequest(server.Client(), req, config, false)
 	require.NoError(t, err)
 	defer resp.Body.Close()
 	assert.Equal(t, 200, resp.StatusCode)
@@ -272,19 +272,41 @@ func TestSendRequest_TLSRetry(t *testing.T) {
 		},
 	}
 
-	resp, err := sendRequest(client, req, config)
+	resp, err := sendRequest(client, req, config, true)
 	require.NoError(t, err)
 	defer resp.Body.Close()
 	assert.Equal(t, 200, resp.StatusCode)
+}
+
+func TestSendRequest_TLSFailureNoFallback(t *testing.T) {
+	httpServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("request must not be retried over plain HTTP")
+	}))
+	defer httpServer.Close()
+
+	httpsURL := replaceProtocol(httpServer.URL, "http", "https")
+	req, err := http.NewRequest("GET", httpsURL, http.NoBody)
+	require.NoError(t, err)
+
+	rt := &tlsRetryRoundTripper{httpServer: httpServer}
+	resp, err := sendRequest(&http.Client{Transport: rt}, req, requestConfig{URL: httpsURL, Method: "GET"}, false)
+	if resp != nil {
+		resp.Body.Close()
+	}
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), tlsHandshakeFailure)
+	assert.Equal(t, 1, rt.calls, "only the HTTPS attempt is made")
 }
 
 // tlsRetryRoundTripper simulates a TLS handshake failure for https URLs
 // and succeeds for http URLs.
 type tlsRetryRoundTripper struct {
 	httpServer *httptest.Server
+	calls      int
 }
 
 func (t *tlsRetryRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	t.calls++
 	if req.URL.Scheme == "https" {
 		return nil, errors.New("tls: handshake failure")
 	}

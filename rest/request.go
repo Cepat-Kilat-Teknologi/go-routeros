@@ -161,14 +161,12 @@ func retryTLSErrorRequest(httpClient *http.Client, request *http.Request, config
 	return httpClient.Do(request)
 }
 
-// sendRequest executes the HTTP request and handles TLS failure recovery.
-// If the request fails due to a TLS handshake error on HTTPS, it automatically
-// retries the request over plain HTTP.
-func sendRequest(httpClient *http.Client, request *http.Request, config requestConfig) (*http.Response, error) {
-	// Execute the request.
+// sendRequest executes the HTTP request. If fallback is true and an HTTPS
+// request fails with a TLS handshake error, the request is retried over plain
+// HTTP; otherwise the error is returned.
+func sendRequest(httpClient *http.Client, request *http.Request, config requestConfig, fallback bool) (*http.Response, error) {
 	response, err := httpClient.Do(request)
-	// On TLS handshake failure, retry over plain HTTP.
-	if err != nil && shouldRetryTLSErrorRequest(err, request.URL.Scheme) {
+	if err != nil && fallback && shouldRetryTLSErrorRequest(err, request.URL.Scheme) {
 		return retryTLSErrorRequest(httpClient, request, config)
 	}
 	return response, err
