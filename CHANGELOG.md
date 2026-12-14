@@ -7,16 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-14
+
+### Security
+
+- **Breaking:** the `rest` client no longer retries over plain HTTP when the HTTPS handshake fails; the call returns the handshake error. The retry sent the credentials unencrypted, and anyone on the path could trigger it by breaking the handshake. Pass `rest.WithHTTPFallback(true)` to get the old behavior.
+
 ### Added
 
 - `rest.WithHTTPFallback`: retry a request over plain HTTP when the HTTPS handshake fails. Off by default.
 
 ### Changed
 
-- **Breaking:** the `rest` client no longer retries over plain HTTP when the HTTPS handshake fails; the call returns the handshake error. The retry sent the credentials unencrypted, and anyone on the path could trigger it by breaking the handshake. Pass `rest.WithHTTPFallback(true)` to get the old behavior.
 - `example/api/tls` verifies the router's certificate against a CA file (`-ca`) or the system roots, instead of falling back to `InsecureSkipVerify`.
 - REST examples use `https://` hosts.
-- Documentation: shorter README, a new ARCHITECTURE.md, and the `rest` HTTPS-to-HTTP fallback is now documented in docs/REST_API.md and SECURITY.md.
+- Documentation: shorter README, a new ARCHITECTURE.md, and the links to the RouterOS manual moved to manual.mikrotik.com.
 - SECURITY.md: report vulnerabilities through GitHub private vulnerability reporting.
 
 ## [0.4.0] - 2026-12-13
@@ -142,7 +147,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 100% test coverage across all packages
 - golangci-lint integration
 
-[Unreleased]: https://github.com/Cepat-Kilat-Teknologi/go-routeros/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/Cepat-Kilat-Teknologi/go-routeros/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/Cepat-Kilat-Teknologi/go-routeros/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/Cepat-Kilat-Teknologi/go-routeros/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/Cepat-Kilat-Teknologi/go-routeros/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/Cepat-Kilat-Teknologi/go-routeros/releases/tag/v0.2.0
