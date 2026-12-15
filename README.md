@@ -39,6 +39,8 @@ Requires Go 1.26.11 or later.
 
 Use `api` for RouterOS v6, for streaming, or for many commands over one connection. Use `rest` for simple CRUD on v7.
 
+Coming from [go-routeros/routeros](https://github.com/go-routeros/routeros)? See the [migration guide](docs/MIGRATION.md#from-go-routerosrouteros).
+
 ## Quick start: `api`
 
 ```go
@@ -114,7 +116,7 @@ Runnable programs in [`example/`](example/). Change the address and credentials,
 | [docs/API_PROTOCOL.md](docs/API_PROTOCOL.md) | `api` package: options, queries, cancellation, concurrency, Listen, errors |
 | [docs/REST_API.md](docs/REST_API.md) | `rest` package: options, CRUD, filters, errors, decoding |
 | [docs/TLS_SETUP.md](docs/TLS_SETUP.md) | Creating certificates on RouterOS for API-SSL and HTTPS |
-| [docs/MIGRATION.md](docs/MIGRATION.md) | Moving from `routerosv7-restfull-api` |
+| [docs/MIGRATION.md](docs/MIGRATION.md) | Moving from `go-routeros/routeros` or `routerosv7-restfull-api` |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | How the packages work inside |
 | [CHANGELOG.md](CHANGELOG.md) | Release history |
 
