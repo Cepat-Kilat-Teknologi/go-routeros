@@ -28,6 +28,8 @@ func collect(t *testing.T, l *ListenReply) []string {
 	}
 }
 
+// loggedInClient returns a Client that has logged in to a mock router. Both
+// are closed when the test ends.
 func loggedInClient(t *testing.T) (*mockServer, *Client) {
 	t.Helper()
 	srv, clientConn := newMockServer(t)
@@ -37,7 +39,7 @@ func loggedInClient(t *testing.T) (*mockServer, *Client) {
 		srv.handleLogin()
 		close(done)
 	}()
-	require.NoError(t, client.login("admin", ""))
+	require.NoError(t, client.s.login("admin", ""))
 	<-done
 	t.Cleanup(func() {
 		client.Close()
@@ -299,7 +301,7 @@ func TestListen_SendError(t *testing.T) {
 	// Make the write fail while the connection is still open for reading.
 	// Closing the server instead would let readLoop see EOF first, and Listen
 	// would then fail in register, not in send.
-	require.NoError(t, client.conn.SetWriteDeadline(time.Unix(1, 0)))
+	require.NoError(t, client.s.conn.SetWriteDeadline(time.Unix(1, 0)))
 
 	_, err := client.Listen(context.Background(), "/log/listen", nil)
 	require.Error(t, err)

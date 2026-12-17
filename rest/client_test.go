@@ -65,13 +65,16 @@ func TestClient_buildURL_WithFilter(t *testing.T) {
 	assert.Contains(t, url, "dynamic=true")
 }
 
+// newTestServer starts an HTTP server that stands in for the router's REST
+// API.
 func newTestServer(t *testing.T, handler http.HandlerFunc) *httptest.Server {
 	t.Helper()
 	return httptest.NewServer(handler)
 }
 
+// jsonHandler replies to every request with statusCode and body as JSON.
 func jsonHandler(statusCode int, body interface{}) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
+	return func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(statusCode)
 		json.NewEncoder(w).Encode(body)

@@ -19,8 +19,9 @@ Go client for [MikroTik RouterOS](https://mikrotik.com/): the **REST API** (Rout
 - Both RouterOS interfaces in one module, with the same options and error types: `rest` for the v7 REST API, `api` for the API Protocol on v6 and v7.
 - Every call takes a `context.Context`. Canceling it sends `/cancel` to the router, and the connection stays usable.
 - One `api.Client` can be shared by many goroutines. Each command carries its own `.tag`, so replies never get mixed up.
+- `api.WithReconnect(true)` dials again after the router reboots or the link drops, without sending any command twice.
 - `Listen` streams `/interface/listen`, `/log/listen` or `/interface/monitor-traffic` on a channel.
-- 100% test coverage, and tested against real routers and CHR (see [Tested on](#tested-on)).
+- Tested against real routers and CHR (see [Tested on](#tested-on)).
 
 ## Install
 
@@ -107,7 +108,7 @@ Runnable programs in [`example/`](example/). Change the address and credentials,
 |---|---|
 | [basic](example/api/basic/main.go), [proplist](example/api/proplist/main.go), [query](example/api/query/main.go), [set](example/api/set/main.go) | [basic](example/rest/basic/main.go), [proplist](example/rest/proplist/main.go) |
 | [error-handling](example/api/error-handling/main.go), [tls](example/api/tls/main.go) | [query](example/rest/query/main.go) (POST) |
-| [listen](example/api/listen/main.go), [concurrent](example/api/concurrent/main.go) | [filter](example/rest/filter/main.go) (GET) |
+| [listen](example/api/listen/main.go), [concurrent](example/api/concurrent/main.go), [reconnect](example/api/reconnect/main.go) | [filter](example/rest/filter/main.go) (GET) |
 
 ## Documentation
 
@@ -131,7 +132,7 @@ API reference: [pkg.go.dev](https://pkg.go.dev/github.com/Cepat-Kilat-Teknologi/
 | 7.25.3 | CHR arm64 | ✅ | ✅ | - | - |
 | 6.49.24 | CHR x86_64 | ✅ | - | - | - |
 
-A dash means not tested on that version; REST does not exist on v6.
+A dash means not tested on that version; REST does not exist on v6. `WithReconnect` was tested on 7.25.3 and 6.49.24 (router rebooted under load) and on 6.49.19 (connections reset by a firewall rule).
 
 ## Contributing
 

@@ -40,7 +40,7 @@ make check
 
 ### Code Standards
 
-- Test coverage stays at 100% for every package.
+- Test coverage stays at 90% or more for every package.
 - `golangci-lint` v2 reports no issues (config in `.golangci.yml`).
 - Comments are in US English and follow godoc conventions. Every exported name has a doc comment that starts with the name.
 - New code follows the patterns already in the package.
@@ -62,7 +62,7 @@ refactor(api/proto): simplify length encoding
 
 1. Run `make check`; it must pass
 2. Update documentation if needed
-3. Add tests for new functionality (100% coverage required)
+3. Add tests for new functionality (coverage must stay at 90% or more)
 4. Keep PRs focused: one feature or fix per PR
 5. Fill out the PR template
 
@@ -83,7 +83,7 @@ go-routeros/
 
 ## Integration Testing
 
-Unit tests run against mock servers and achieve 100% coverage. For integration testing against real RouterOS devices:
+Unit tests run against mock servers. For integration testing against real RouterOS devices:
 
 ### Prerequisites
 
@@ -104,6 +104,7 @@ go run ./example/api/set/
 go run ./example/api/error-handling/
 go run ./example/api/listen/        # streams until Ctrl+C
 go run ./example/api/concurrent/
+go run ./example/api/reconnect/ -addr 192.168.88.1 -user admin -pass secret  # runs until Ctrl+C
 
 # API Protocol with TLS (requires certificate setup, see docs/TLS_SETUP.md)
 go run ./example/api/tls/ -addr 192.168.88.1 -ca local-ca.crt

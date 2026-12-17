@@ -28,8 +28,8 @@ func (e *DeviceError) Error() string {
 
 // FatalError represents a !fatal response from RouterOS.
 // Fatal errors are unrecoverable; the router closes the connection
-// immediately after sending a !fatal reply. The client must
-// reconnect by calling Dial again.
+// immediately after sending a !fatal reply. Call Dial again, or create the
+// client with WithReconnect to dial again on the next command.
 type FatalError struct {
 	Message string // human-readable error message from the router
 }

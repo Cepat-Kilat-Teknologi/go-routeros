@@ -120,6 +120,7 @@ func TestCreateHTTPClient_HTTP(t *testing.T) {
 	assert.Nil(t, client.Transport)
 }
 
+// mockErrorReadCloser is a response body whose Read and Close both fail.
 type mockErrorReadCloser struct{}
 
 func (m *mockErrorReadCloser) Read(_ []byte) (int, error) {
@@ -129,12 +130,12 @@ func (m *mockErrorReadCloser) Close() error {
 	return errors.New("mocked close error")
 }
 
-func TestCloseResponseBody_Error(t *testing.T) {
+func TestCloseResponseBody_Error(_ *testing.T) {
 	closeResponseBody(&mockErrorReadCloser{})
 }
 
 func TestDecodeJSONBody(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, `{"key":"value"}`)
 	}))
 	defer server.Close()
@@ -171,7 +172,7 @@ func TestCreateRequest_InvalidMethod(t *testing.T) {
 }
 
 func TestDecodeJSONBody_InvalidJSON(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, `not valid json`)
 	}))
 	defer server.Close()
@@ -196,7 +197,7 @@ func TestCreateRequest_ParseURLError(t *testing.T) {
 	assert.Contains(t, err.Error(), "createRequest: error parsing URL")
 }
 
-func TestParseURL_ControlCharacter(t *testing.T) {
+func TestParseURL_ControlCharacter(_ *testing.T) {
 	// url.Parse can fail with control characters in some Go versions
 	_, err := parseURL(string([]byte{0x7f}))
 	// url.Parse is very permissive; this may or may not error.
@@ -205,7 +206,7 @@ func TestParseURL_ControlCharacter(t *testing.T) {
 }
 
 func TestRetryTLSErrorRequest(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprint(w, `{"status":"ok"}`)
 	}))
@@ -225,7 +226,7 @@ func TestRetryTLSErrorRequest(t *testing.T) {
 }
 
 func TestSendRequest_Success(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprint(w, `{"status":"ok"}`)
 	}))
@@ -246,7 +247,7 @@ func TestSendRequest_Success(t *testing.T) {
 
 func TestSendRequest_TLSRetry(t *testing.T) {
 	// Create an HTTP server (not HTTPS) that responds normally
-	httpServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	httpServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprint(w, `{"status":"retried"}`)
 	}))
@@ -279,7 +280,7 @@ func TestSendRequest_TLSRetry(t *testing.T) {
 }
 
 func TestSendRequest_TLSFailureNoFallback(t *testing.T) {
-	httpServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	httpServer := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, _ *http.Request) {
 		t.Error("request must not be retried over plain HTTP")
 	}))
 	defer httpServer.Close()
@@ -305,6 +306,8 @@ type tlsRetryRoundTripper struct {
 	calls      int
 }
 
+// RoundTrip fails https requests with a TLS error and sends http requests to
+// the test server.
 func (t *tlsRetryRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 	t.calls++
 	if req.URL.Scheme == "https" {

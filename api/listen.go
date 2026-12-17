@@ -29,7 +29,7 @@ const listenBuffer = 16
 // Receive from Chan until it is closed, then check Err. Stop the command
 // early with Cancel or by canceling the context passed to Listen.
 type ListenReply struct {
-	c   *Client
+	s   *session // the connection the command runs on
 	tag string
 
 	ch       chan *proto.Sentence
@@ -78,23 +78,27 @@ func (c *Client) Listen(ctx context.Context, command string, params map[string]s
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("routeros: listen: %w", err)
 	}
-	c.start()
+	s, err := c.currentSession(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("routeros: listen: %w", err)
+	}
+	s.start()
 
 	l := &ListenReply{
-		c:        c,
+		s:        s,
 		ch:       make(chan *proto.Sentence, listenBuffer),
 		finished: make(chan struct{}),
 		canceled: make(chan struct{}),
 		notify:   make(chan struct{}, 1),
 	}
-	tag, err := c.register(&request{listen: l})
+	tag, err := s.register(&request{listen: l})
 	if err != nil {
 		return nil, fmt.Errorf("routeros: listen: %w", err)
 	}
 	l.tag = tag
 
-	if err := c.send(ctx, tag, command, params, collectRequestOptions(opts...)); err != nil {
-		c.unregister(tag)
+	if err := s.send(ctx, tag, command, params, collectRequestOptions(opts...)); err != nil {
+		s.unregister(tag)
 		return nil, fmt.Errorf("routeros: listen send: %w", err)
 	}
 	go l.forward()
@@ -135,8 +139,8 @@ func (l *ListenReply) Cancel(ctx context.Context) error {
 	close(l.canceled)
 	l.mu.Unlock()
 
-	if err := l.c.send(ctx, l.c.nextTag(), "/cancel", map[string]string{"tag": l.tag}, &requestOptions{}); err != nil {
-		l.c.fail(err)
+	if err := l.s.send(ctx, l.s.nextTag(), "/cancel", map[string]string{"tag": l.tag}, &requestOptions{}); err != nil {
+		l.s.fail(err)
 		return fmt.Errorf("routeros: listen cancel: %w", err)
 	}
 	return nil
@@ -199,6 +203,8 @@ func (l *ListenReply) fail(cause error) {
 	l.wake()
 }
 
+// wake tells forward that the queue changed or the command ended. It never
+// blocks: one pending signal is enough, because forward rereads the state.
 func (l *ListenReply) wake() {
 	select {
 	case l.notify <- struct{}{}:

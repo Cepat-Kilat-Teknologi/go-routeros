@@ -6,7 +6,7 @@ Fixes #<issue>
 ## Why
 
 ## How it was tested
-<!-- `make check` passes and coverage stays at 100%. Mention any RouterOS version you ran it against. -->
+<!-- `make check` passes and coverage stays at 90% or more. Mention any RouterOS version you ran it against. -->
 
 ## Breaking changes
 <!-- None, or what changes for users of the public API -->

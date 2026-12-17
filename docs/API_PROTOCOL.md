@@ -84,6 +84,8 @@ client, err := api.Dial("192.168.88.1:9000", "admin", "password")
 | `WithTLS(bool)` | Enable TLS connection (port 8729) | `false` |
 | `WithTLSConfig(*tls.Config)` | Custom TLS configuration (implies TLS) | `nil` |
 | `WithTimeout(time.Duration)` | Timeout for the dial and login only; use a context for each command | No timeout |
+| `WithReconnect(bool)` | Dial and log in again on the next command after the connection is lost (see [Reconnecting](#reconnecting)) | `false` |
+| `WithOnReconnect(func())` | Called in its own goroutine after each successful reconnect | `nil` |
 
 **Default ports:**
 - Plain TCP: `8728`
@@ -143,7 +145,34 @@ once and answer in any order. `Listen` streams run alongside other commands.
 
 If the connection fails (a read error, `!fatal`, or `Close`), every waiting
 command and stream ends with that error, and later calls fail at once. Dial a
-new client to continue.
+new client to continue, or create the client with `WithReconnect`.
+
+### Reconnecting
+
+A long-running program, such as an ISP billing service, can keep one client
+for its whole life with `WithReconnect`:
+
+```go
+client, err := api.Dial("192.168.88.1", "admin", "password",
+    api.WithReconnect(true),
+    api.WithOnReconnect(func() { log.Println("reconnected to the router") }),
+)
+```
+
+When the router reboots or the network drops, the commands that were running
+return the connection error. The next command dials and logs in again with the
+same address, credentials and options, then runs as usual. Goroutines that
+call at the same time share one attempt.
+
+- **Nothing is sent twice.** A command that was running when the connection
+  was lost is not repeated, because the router may already have carried it
+  out. Check the router's state before retrying an `add`, `set` or `remove`.
+- **Listen streams end.** Start them again, for example from the
+  `WithOnReconnect` function.
+- **Back-off.** If the reconnect fails, calls return that error at once for one
+  second, then 2, 4 and so on up to 30 seconds, before the next attempt. A
+  successful reconnect resets the wait.
+- **`Close` is final.** A closed client does not reconnect.
 
 ## Retrieving Data (Print)
 
