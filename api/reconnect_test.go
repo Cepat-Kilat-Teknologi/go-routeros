@@ -26,6 +26,8 @@ type fakeRouter struct {
 	conns []net.Conn
 }
 
+// startRouter starts a fakeRouter on a free local port. It is stopped when
+// the test ends.
 func startRouter(t *testing.T) *fakeRouter {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -36,8 +38,10 @@ func startRouter(t *testing.T) *fakeRouter {
 	return r
 }
 
+// addr returns the host:port the router listens on.
 func (r *fakeRouter) addr() string { return r.ln.Addr().String() }
 
+// accept serves every incoming connection until the listener is closed.
 func (r *fakeRouter) accept() {
 	for {
 		conn, err := r.ln.Accept()
@@ -51,6 +55,7 @@ func (r *fakeRouter) accept() {
 	}
 }
 
+// serve logs one connection in and answers its commands until it fails.
 func (r *fakeRouter) serve(conn net.Conn) {
 	defer conn.Close()
 	rd := proto.NewReader(conn)
@@ -122,6 +127,8 @@ func countDials(c *Client) *atomic.Int32 {
 	return &n
 }
 
+// dialRouter connects a Client to r with opts and closes it when the test
+// ends.
 func dialRouter(t *testing.T, r *fakeRouter, opts ...ClientOption) *Client {
 	t.Helper()
 	c, err := Dial(r.addr(), "admin", "", opts...)
@@ -133,6 +140,8 @@ func dialRouter(t *testing.T, r *fakeRouter, opts ...ClientOption) *Client {
 	return c
 }
 
+// After the router drops the connection, the next command logs in again,
+// the WithOnReconnect function runs, and later commands use the new connection.
 func TestReconnect_NextCommandDialsAgain(t *testing.T) {
 	r := startRouter(t)
 	hook := make(chan struct{}, 1)
@@ -160,6 +169,8 @@ func TestReconnect_NextCommandDialsAgain(t *testing.T) {
 	require.NoError(t, err)
 }
 
+// Without WithReconnect a lost connection stays lost, as before the option
+// existed.
 func TestReconnect_OffByDefault(t *testing.T) {
 	r := startRouter(t)
 	c := dialRouter(t, r)
@@ -173,6 +184,8 @@ func TestReconnect_OffByDefault(t *testing.T) {
 	assert.Equal(t, int32(1), r.logins.Load())
 }
 
+// A command that is running when the connection drops returns the error and
+// is never written to the new connection.
 func TestReconnect_RunningCommandIsNotSentAgain(t *testing.T) {
 	r := startRouter(t)
 	c := dialRouter(t, r, WithReconnect(true))
@@ -188,6 +201,8 @@ func TestReconnect_RunningCommandIsNotSentAgain(t *testing.T) {
 	assert.Equal(t, int32(2), r.logins.Load())
 }
 
+// While the router is unreachable, calls inside the back-off fail at once
+// without dialing, and the wait doubles up to reconnectMaxWait.
 func TestReconnect_BacksOffWhileTheRouterIsDown(t *testing.T) {
 	r := startRouter(t)
 	c := dialRouter(t, r, WithReconnect(true))
@@ -228,6 +243,8 @@ func TestReconnect_BacksOffWhileTheRouterIsDown(t *testing.T) {
 	assert.Equal(t, reconnectMaxWait, c.wait)
 }
 
+// Callers that find the connection lost at the same time wait for a single
+// dial instead of each starting their own.
 func TestReconnect_CallersShareOneAttempt(t *testing.T) {
 	r := startRouter(t)
 	c := dialRouter(t, r, WithReconnect(true))
@@ -259,6 +276,8 @@ func TestReconnect_CallersShareOneAttempt(t *testing.T) {
 	assert.Equal(t, int32(1), dials.Load())
 }
 
+// A caller waiting for another caller's reconnect stops waiting when its own
+// context ends, and the first caller still succeeds.
 func TestReconnect_CanceledWhileWaitingForAnotherCaller(t *testing.T) {
 	r := startRouter(t)
 	c := dialRouter(t, r, WithReconnect(true))
@@ -293,6 +312,8 @@ func TestReconnect_CanceledWhileWaitingForAnotherCaller(t *testing.T) {
 	require.NoError(t, <-first)
 }
 
+// A reconnect that fails only because the caller gave up says nothing about
+// the router, so it must not delay the next attempt.
 func TestReconnect_CanceledDialStartsNoBackOff(t *testing.T) {
 	r := startRouter(t)
 	c := dialRouter(t, r, WithReconnect(true))
@@ -312,6 +333,7 @@ func TestReconnect_CanceledDialStartsNoBackOff(t *testing.T) {
 	assert.NoError(t, c.lastErr)
 }
 
+// A closed client never reconnects.
 func TestReconnect_NotAfterClose(t *testing.T) {
 	r := startRouter(t)
 	c := dialRouter(t, r, WithReconnect(true))
@@ -323,6 +345,8 @@ func TestReconnect_NotAfterClose(t *testing.T) {
 	assert.Zero(t, dials.Load())
 }
 
+// If Close is called while a reconnect is dialing, the new connection is
+// closed and never installed.
 func TestReconnect_CloseWhileDialing(t *testing.T) {
 	r := startRouter(t)
 	c := dialRouter(t, r, WithReconnect(true))
@@ -357,6 +381,7 @@ func TestReconnect_CloseWhileDialing(t *testing.T) {
 	assert.NotSame(t, dialed, c.s, "the closed client keeps its old connection")
 }
 
+// Listen after a drop reconnects first and streams on the new connection.
 func TestReconnect_ListenRunsOnTheNewConnection(t *testing.T) {
 	r := startRouter(t)
 	c := dialRouter(t, r, WithReconnect(true))
@@ -372,6 +397,7 @@ func TestReconnect_ListenRunsOnTheNewConnection(t *testing.T) {
 	assert.Equal(t, int32(2), r.logins.Load())
 }
 
+// The error returned for a failed reconnect wraps the dial error.
 func TestReconnect_DialFailureKeepsTheCause(t *testing.T) {
 	r := startRouter(t)
 	c := dialRouter(t, r, WithReconnect(true))
@@ -383,4 +409,99 @@ func TestReconnect_DialFailureKeepsTheCause(t *testing.T) {
 
 	_, err := c.Print(context.Background(), "/ip/address")
 	require.ErrorIs(t, err, cause)
+}
+
+// TestReconnect_HundredGoroutinesThroughRepeatedDrops runs 100 goroutines
+// that send commands and open Listen streams without pause while the router
+// drops every connection again and again. Every call must return, nothing
+// may race or deadlock, and once the drops stop every goroutine must get
+// through on the same, last connection.
+func TestReconnect_HundredGoroutinesThroughRepeatedDrops(t *testing.T) {
+	const (
+		workers = 100
+		drops   = 20
+	)
+	r := startRouter(t)
+	var hooks atomic.Int32
+	c := dialRouter(t, r, WithReconnect(true), WithOnReconnect(func() { hooks.Add(1) }))
+	// The router never goes down here; a dial fails only when it races
+	// with a drop. Each clock reading is an hour later than the last, so
+	// the back-off after such a failure never delays the next attempt.
+	var tick atomic.Int64
+	base := time.Now()
+	c.now = func() time.Time { return base.Add(time.Duration(tick.Add(1)) * time.Hour) }
+
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	var ok, failed atomic.Int64
+	for i := range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+				var err error
+				if i%10 == 0 {
+					var l *ListenReply
+					if l, err = c.Listen(ctx, "/log/listen", nil); err == nil {
+						for range l.Chan() {
+						}
+						err = l.Err()
+					}
+				} else {
+					_, err = c.Print(ctx, "/ip/address")
+				}
+				cancel()
+				if err != nil {
+					// A timeout here would mean a call that never got an
+					// answer or an error: a lost reply or a deadlock.
+					assert.NotErrorIs(t, err, context.DeadlineExceeded)
+					failed.Add(1)
+				} else {
+					ok.Add(1)
+				}
+			}
+		}()
+	}
+
+	for range drops {
+		time.Sleep(10 * time.Millisecond)
+		r.dropAll()
+	}
+	time.Sleep(50 * time.Millisecond) // let the workers settle on the last connection
+	close(stop)
+
+	done := make(chan struct{})
+	go func() { wg.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("goroutines did not finish: a call is stuck")
+	}
+
+	t.Logf("%d calls ok, %d failed during drops, %d logins, %d reconnect hooks",
+		ok.Load(), failed.Load(), r.logins.Load(), hooks.Load())
+	assert.Positive(t, ok.Load())
+	// One login per connection: the first dial plus at most one per drop.
+	// More would mean callers raced each other into separate dials.
+	assert.LessOrEqual(t, int(r.logins.Load()), 1+drops)
+
+	// After the drops, all 100 goroutines share one healthy connection.
+	before := r.logins.Load()
+	var after sync.WaitGroup
+	for range workers {
+		after.Add(1)
+		go func() {
+			defer after.Done()
+			_, err := c.Print(context.Background(), "/ip/address")
+			assert.NoError(t, err)
+		}()
+	}
+	after.Wait()
+	assert.LessOrEqual(t, r.logins.Load()-before, int32(1), "at most one reconnect for 100 callers")
 }
