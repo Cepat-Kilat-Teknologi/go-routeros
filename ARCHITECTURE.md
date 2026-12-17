@@ -83,7 +83,7 @@ Listen      ─┘                       └─> pending["3"] ─> ListenReply q
                        readLoop reads every sentence and routes it by .tag
 ```
 
-- Every command gets a new `.tag` and is stored in `Client.pending` **before**
+- Every command gets a new `.tag` and is stored in `session.pending` **before**
   it is written, so a fast reply cannot be lost.
 - Writes are serialized by `wsem`, a one-slot channel. A channel is used
   instead of a mutex so that waiting for it can be canceled.
@@ -111,11 +111,20 @@ not reported as an error.
 
 ### Failure
 
-`fail` and `shutdown` record the first cause in `Client.err`: `net.ErrClosed`
-after `Close`, a write error, a read error, or `*FatalError` after `!fatal`.
-Every waiting command and stream ends with that error, wrapped unless it is a
-`*FatalError`, and later calls fail at once. There is no automatic reconnect;
-callers dial a new client.
+A `Client` holds its current connection in a `session`, which owns the
+socket, `pending`, the tag counter and `readLoop`. `fail` and `shutdown`
+record the first cause in `session.err`: `net.ErrClosed` after `Close`, a
+write error, a read error, or `*FatalError` after `!fatal`. Every waiting
+command and stream on that session ends with the error, wrapped unless it is
+a `*FatalError`.
+
+Without `WithReconnect`, later calls fail at once and callers dial a new
+client. With it, `Client.session` dials and logs in again on the next command
+or `Listen`, while concurrent callers wait for the same attempt. Commands
+that were running on the lost session are never resent. A failed attempt
+starts a back-off of one second, doubling to 30 seconds, during which calls
+return the last dial error without dialing. `Close` sets `Client.closed`,
+which stops reconnecting.
 
 ### Wire format (`api/proto`)
 
