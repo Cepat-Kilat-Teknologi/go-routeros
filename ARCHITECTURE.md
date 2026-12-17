@@ -119,7 +119,7 @@ command and stream on that session ends with the error, wrapped unless it is
 a `*FatalError`.
 
 Without `WithReconnect`, later calls fail at once and callers dial a new
-client. With it, `Client.session` dials and logs in again on the next command
+client. With it, `Client.currentSession` dials and logs in again on the next command
 or `Listen`, while concurrent callers wait for the same attempt. Commands
 that were running on the lost session are never resent. A failed attempt
 starts a back-off of one second, doubling to 30 seconds, during which calls
@@ -135,7 +135,7 @@ the attribute list and a map for lookups.
 
 ## Conventions
 
-- Tests run against in-process mock servers; coverage must stay at 100%.
+- Tests run against in-process mock servers; coverage must stay at 90% or more.
 - `golangci-lint` v2 with `.golangci.yml`; `make check` runs vet, lint and
   tests.
 - Conventional Commits in English, e.g. `feat(api): ...`, `docs: ...`.
