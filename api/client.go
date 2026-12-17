@@ -79,7 +79,7 @@ type Client struct {
 	redialing chan struct{} // closed when the reconnect in progress ends
 	lastErr   error         // why the last reconnect failed
 	retryAt   time.Time     // no reconnect before this time
-	wait      time.Duration // back-off after the next failure
+	wait      time.Duration // current back-off; doubles on each failed reconnect
 }
 
 // session is one logged-in connection and the commands running on it. A
@@ -319,13 +319,13 @@ func (c *Client) Close() error {
 }
 
 // close closes the connection and marks it unusable.
-func (c *session) close() error {
-	c.mu.Lock()
-	if c.err == nil {
-		c.err = net.ErrClosed
+func (s *session) close() error {
+	s.mu.Lock()
+	if s.err == nil {
+		s.err = net.ErrClosed
 	}
-	c.mu.Unlock()
-	return c.conn.Close()
+	s.mu.Unlock()
+	return s.conn.Close()
 }
 
 // login handles authentication, auto-detecting the login method.
@@ -336,18 +336,18 @@ func (c *session) close() error {
 // RouterOS < 6.43 uses MD5 challenge-response: the router replies with a
 // challenge token in the "ret" field of !done, and the client must compute
 // an MD5 hash and send it back. This is handled by loginLegacy.
-func (c *session) login(username, password string) error {
+func (s *session) login(username, password string) error {
 	// Send the login command with credentials.
-	c.writer.BeginSentence()
-	c.writer.WriteWord("/login")
-	c.writer.WriteWord("=name=" + username)
-	c.writer.WriteWord("=password=" + password)
-	if err := c.writer.EndSentence(); err != nil {
+	s.writer.BeginSentence()
+	s.writer.WriteWord("/login")
+	s.writer.WriteWord("=name=" + username)
+	s.writer.WriteWord("=password=" + password)
+	if err := s.writer.EndSentence(); err != nil {
 		return fmt.Errorf("routeros: login write: %w", err)
 	}
 
 	// Read the router's response.
-	sen, err := c.reader.ReadSentence()
+	sen, err := s.reader.ReadSentence()
 	if err != nil {
 		return fmt.Errorf("routeros: login read: %w", err)
 	}
@@ -355,7 +355,7 @@ func (c *session) login(username, password string) error {
 	// !trap means authentication failed (bad credentials or permission denied).
 	// Read and discard the following !done sentence before returning the error.
 	if sen.Word == replyTrap {
-		_, _ = c.reader.ReadSentence()
+		_, _ = s.reader.ReadSentence()
 		return parseTrapError(sen)
 	}
 
@@ -368,7 +368,7 @@ func (c *session) login(username, password string) error {
 	// If !done contains a "ret" field, the router is using the legacy
 	// challenge-response login method (pre-6.43).
 	if challenge, ok := sen.Get("ret"); ok {
-		return c.loginLegacy(username, password, challenge)
+		return s.loginLegacy(username, password, challenge)
 	}
 
 	// !done without "ret" means successful modern login (post-6.43).
@@ -382,7 +382,7 @@ func (c *session) login(username, password string) error {
 //	MD5(0x00 + password + challenge_bytes)
 //
 // and sends the result as a hex string prefixed with "00".
-func (c *session) loginLegacy(username, password, challenge string) error {
+func (s *session) loginLegacy(username, password, challenge string) error {
 	// Decode the hex challenge from the router.
 	challengeBytes, err := hex.DecodeString(challenge)
 	if err != nil {
@@ -397,23 +397,23 @@ func (c *session) loginLegacy(username, password, challenge string) error {
 	response := fmt.Sprintf("00%x", h.Sum(nil))
 
 	// Send the second login command with the computed response.
-	c.writer.BeginSentence()
-	c.writer.WriteWord("/login")
-	c.writer.WriteWord("=name=" + username)
-	c.writer.WriteWord("=response=" + response)
-	if err := c.writer.EndSentence(); err != nil {
+	s.writer.BeginSentence()
+	s.writer.WriteWord("/login")
+	s.writer.WriteWord("=name=" + username)
+	s.writer.WriteWord("=response=" + response)
+	if err := s.writer.EndSentence(); err != nil {
 		return fmt.Errorf("routeros: login write: %w", err)
 	}
 
 	// Read the router's final response.
-	sen, err := c.reader.ReadSentence()
+	sen, err := s.reader.ReadSentence()
 	if err != nil {
 		return fmt.Errorf("routeros: login read: %w", err)
 	}
 
 	// !trap means the MD5 response was incorrect.
 	if sen.Word == replyTrap {
-		_, _ = c.reader.ReadSentence()
+		_, _ = s.reader.ReadSentence()
 		return parseTrapError(sen)
 	}
 
@@ -428,103 +428,105 @@ func (c *session) loginLegacy(username, password, challenge string) error {
 
 // start launches the reader goroutine. Login runs before it, reading the
 // connection directly, so the reader starts with the first command.
-func (c *session) start() {
-	c.startOnce.Do(func() { go c.readLoop() })
+func (s *session) start() {
+	s.startOnce.Do(func() { go s.readLoop() })
 }
 
 // register gives req a new .tag and records it, before anything is sent, so
 // a reply that arrives quickly is not lost.
-func (c *session) register(req *request) (string, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.err != nil {
-		return "", c.connErr()
+func (s *session) register(req *request) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.err != nil {
+		return "", s.connErr()
 	}
-	c.tagSeq++
-	tag := strconv.FormatUint(c.tagSeq, 10)
-	c.pending[tag] = req
+	s.tagSeq++
+	tag := strconv.FormatUint(s.tagSeq, 10)
+	s.pending[tag] = req
 	return tag, nil
 }
 
 // nextTag returns a .tag that no command waits on, for a /cancel whose
 // replies are dropped.
-func (c *session) nextTag() string {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.tagSeq++
-	return strconv.FormatUint(c.tagSeq, 10)
+func (s *session) nextTag() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.tagSeq++
+	return strconv.FormatUint(s.tagSeq, 10)
 }
 
-func (c *session) unregister(tag string) {
-	c.mu.Lock()
-	delete(c.pending, tag)
-	c.mu.Unlock()
+// unregister forgets the command waiting on tag. Replies that still arrive
+// for it are dropped by readLoop.
+func (s *session) unregister(tag string) {
+	s.mu.Lock()
+	delete(s.pending, tag)
+	s.mu.Unlock()
 }
 
 // connErr reports why the connection is unusable. c.mu must be held.
-func (c *session) connErr() error {
+func (s *session) connErr() error {
 	var fe *FatalError
-	if errors.As(c.err, &fe) {
-		return c.err
+	if errors.As(s.err, &fe) {
+		return s.err
 	}
-	return fmt.Errorf("routeros: connection closed: %w", c.err)
+	return fmt.Errorf("routeros: connection closed: %w", s.err)
 }
 
 // fail marks the connection unusable with cause and closes it. The reader
 // then ends every waiting command with cause.
-func (c *session) fail(cause error) {
-	c.mu.Lock()
-	if c.err == nil {
-		c.err = cause
+func (s *session) fail(cause error) {
+	s.mu.Lock()
+	if s.err == nil {
+		s.err = cause
 	}
-	c.mu.Unlock()
-	_ = c.conn.Close()
+	s.mu.Unlock()
+	_ = s.conn.Close()
 }
 
 // send writes one command sentence with the given .tag. Writes from
 // different goroutines are serialized. If ctx is canceled before the write
 // starts, nothing is sent; if it is canceled halfway through, the stream is
 // corrupt and the connection is closed.
-func (c *session) send(ctx context.Context, tag, command string, params map[string]string, opts *requestOptions) error {
+func (s *session) send(ctx context.Context, tag, command string, params map[string]string, opts *requestOptions) error {
 	select {
-	case c.wsem <- struct{}{}:
+	case s.wsem <- struct{}{}:
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-	defer func() { <-c.wsem }()
+	defer func() { <-s.wsem }()
 
-	stop := watchContext(ctx, func() { _ = c.conn.SetWriteDeadline(time.Unix(1, 0)) })
+	stop := watchContext(ctx, func() { _ = s.conn.SetWriteDeadline(time.Unix(1, 0)) })
 
-	c.writer.BeginSentence()
-	c.writer.WriteWord(command)
-	c.writer.WriteWord(".tag=" + tag)
+	s.writer.BeginSentence()
+	s.writer.WriteWord(command)
+	s.writer.WriteWord(".tag=" + tag)
 
 	// Write each parameter as an API attribute word (=key=value).
 	for k, v := range params {
-		c.writer.WriteWord("=" + k + "=" + v)
+		s.writer.WriteWord("=" + k + "=" + v)
 	}
 
 	// Write the proplist word to limit returned properties.
 	if len(opts.proplist) > 0 {
-		c.writer.WriteWord(proplistWord(opts.proplist))
+		s.writer.WriteWord(proplistWord(opts.proplist))
 	}
 
 	// Write each query word for filtering.
 	for _, q := range opts.query {
-		c.writer.WriteWord(q)
+		s.writer.WriteWord(q)
 	}
 
-	err := c.writer.EndSentence()
+	err := s.writer.EndSentence()
 	if cerr := stop(); cerr != nil {
 		// Clear the deadline the watcher set. If the whole sentence went out
 		// before the cancel took effect, the write still succeeded.
-		_ = c.conn.SetWriteDeadline(time.Time{})
+		_ = s.conn.SetWriteDeadline(time.Time{})
 		if err != nil {
 			err = cerr
 		}
 	}
 	if err != nil {
-		c.fail(err)
+		s.fail(err)
 		return err
 	}
 	return nil
@@ -534,30 +536,30 @@ func (c *session) send(ctx context.Context, tag, command string, params map[stri
 // with the same .tag. Sentences for a tag nobody waits on (the rest of a
 // canceled command, or the reply to a /cancel) are dropped. It runs until the
 // connection fails or is closed, then ends every waiting command.
-func (c *session) readLoop() {
+func (s *session) readLoop() {
 	for {
-		sen, err := c.reader.ReadSentence()
+		sen, err := s.reader.ReadSentence()
 		if err != nil {
-			c.shutdown(err)
+			s.shutdown(err)
 			return
 		}
 		if sen.Word == replyFatal {
 			// The router closes the connection after !fatal.
-			c.shutdown(parseFatalError(sen))
-			_ = c.conn.Close()
+			s.shutdown(parseFatalError(sen))
+			_ = s.conn.Close()
 			return
 		}
 
-		c.mu.Lock()
-		req := c.pending[sen.Tag]
-		c.mu.Unlock()
+		s.mu.Lock()
+		req := s.pending[sen.Tag]
+		s.mu.Unlock()
 		if req == nil {
 			continue
 		}
 
 		if req.listen != nil {
 			if req.listen.handle(sen) {
-				c.unregister(sen.Tag)
+				s.unregister(sen.Tag)
 			}
 			continue
 		}
@@ -571,7 +573,7 @@ func (c *session) readLoop() {
 			req.trap = parseTrapError(sen)
 		case replyDone:
 			// !done: the end of the reply.
-			c.unregister(sen.Tag)
+			s.unregister(sen.Tag)
 			if req.trap != nil {
 				req.err = req.trap
 			} else {
@@ -587,15 +589,15 @@ func (c *session) readLoop() {
 
 // shutdown ends every waiting command after the connection stopped. The
 // first recorded cause (Close, a failed write, !fatal) wins over readErr.
-func (c *session) shutdown(readErr error) {
-	c.mu.Lock()
-	if c.err == nil {
-		c.err = readErr
+func (s *session) shutdown(readErr error) {
+	s.mu.Lock()
+	if s.err == nil {
+		s.err = readErr
 	}
-	cause := c.err
-	reqs := c.pending
-	c.pending = make(map[string]*request)
-	c.mu.Unlock()
+	cause := s.err
+	reqs := s.pending
+	s.pending = make(map[string]*request)
+	s.mu.Unlock()
 
 	for _, req := range reqs {
 		if req.listen != nil {
@@ -616,7 +618,7 @@ func (c *Client) execute(ctx context.Context, command string, params map[string]
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("routeros: %w", err)
 	}
-	s, err := c.session(ctx)
+	s, err := c.currentSession(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -642,11 +644,11 @@ func (c *Client) execute(ctx context.Context, command string, params map[string]
 	}
 }
 
-// session returns the connection to use for a command. If the connection
+// currentSession returns the connection to use for a command. If the connection
 // is lost and reconnect is enabled, it dials again first; callers that
 // arrive during a reconnect wait for it. Otherwise it returns the current
 // connection, whose register reports why it cannot be used.
-func (c *Client) session(ctx context.Context) (*session, error) {
+func (c *Client) currentSession(ctx context.Context) (*session, error) {
 	for {
 		c.mu.Lock()
 		cur := c.s
@@ -706,18 +708,18 @@ func (c *Client) session(ctx context.Context) (*session, error) {
 }
 
 // lost reports whether the connection can no longer be used.
-func (c *session) lost() bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.err != nil
+func (s *session) lost() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.err != nil
 }
 
 // cancelCommand sends /cancel for tag in the background. The command stays
 // registered so the reader consumes the rest of its replies.
-func (c *session) cancelCommand(tag string) {
-	ct := c.nextTag()
+func (s *session) cancelCommand(tag string) {
+	ct := s.nextTag()
 	go func() {
-		_ = c.send(context.Background(), ct, "/cancel", map[string]string{"tag": tag}, &requestOptions{})
+		_ = s.send(context.Background(), ct, "/cancel", map[string]string{"tag": tag}, &requestOptions{})
 	}()
 }
 
