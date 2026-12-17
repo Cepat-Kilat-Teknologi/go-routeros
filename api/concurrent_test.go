@@ -222,8 +222,8 @@ func TestClient_CloseFailsWaiting(t *testing.T) {
 // waiting for another goroutine's write to finish: nothing is sent.
 func TestClient_CancelWhileWaitingToWrite(t *testing.T) {
 	_, client := loggedInClient(t)
-	client.wsem <- struct{}{} // another write is in progress
-	defer func() { <-client.wsem }()
+	client.s.wsem <- struct{}{} // another write is in progress
+	defer func() { <-client.s.wsem }()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
