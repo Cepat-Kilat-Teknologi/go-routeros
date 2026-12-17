@@ -28,6 +28,8 @@ func collect(t *testing.T, l *ListenReply) []string {
 	}
 }
 
+// loggedInClient returns a Client that has logged in to a mock router. Both
+// are closed when the test ends.
 func loggedInClient(t *testing.T) (*mockServer, *Client) {
 	t.Helper()
 	srv, clientConn := newMockServer(t)
