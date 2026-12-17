@@ -42,10 +42,20 @@ type ClientOption func(*clientConfig)
 
 // clientConfig holds the configuration for establishing a connection.
 type clientConfig struct {
-	useTLS    bool          // whether to use TLS encryption
-	tlsConfig *tls.Config   // custom TLS configuration (nil = use defaults)
-	timeout   time.Duration // connection and login timeout
+	useTLS      bool          // whether to use TLS encryption
+	tlsConfig   *tls.Config   // custom TLS configuration (nil = use defaults)
+	timeout     time.Duration // connection and login timeout
+	reconnect   bool          // dial again when a command finds the connection gone
+	onReconnect func()        // called after each successful reconnect
 }
+
+// Reconnect back-off: after a failed reconnect, calls fail at once with the
+// dial error until the wait is over. The wait doubles up to the maximum and
+// starts again after a reconnect succeeds.
+const (
+	reconnectMinWait = time.Second
+	reconnectMaxWait = 30 * time.Second
+)
 
 // Client holds a connection to a RouterOS device.
 //
@@ -53,7 +63,29 @@ type clientConfig struct {
 // is sent with its own .tag, and one reader goroutine hands each reply to the
 // command it belongs to, so commands and Listen streams from different
 // goroutines can run on the same connection at the same time.
+//
+// When the connection is lost, the Client stays unusable unless it was
+// created with WithReconnect, in which case the next command dials again.
 type Client struct {
+	// redial opens a new logged-in connection. It is nil unless reconnect
+	// is enabled; tests replace it.
+	redial      func(ctx context.Context) (*session, error)
+	onReconnect func()
+	now         func() time.Time // clock for the back-off; tests replace it
+
+	mu        sync.Mutex
+	s         *session      // the current connection
+	closed    bool          // Close was called; never reconnect
+	redialing chan struct{} // closed when the reconnect in progress ends
+	lastErr   error         // why the last reconnect failed
+	retryAt   time.Time     // no reconnect before this time
+	wait      time.Duration // back-off after the next failure
+}
+
+// session is one logged-in connection and the commands running on it. A
+// Client replaces its session when it reconnects; commands and Listen
+// streams stay with the session they started on.
+type session struct {
 	conn   net.Conn      // underlying TCP or TLS connection
 	reader *proto.Reader // reads API sentences; owned by readLoop once started
 	writer *proto.Writer // writes API sentences; guarded by wsem
@@ -99,6 +131,39 @@ func WithTLSConfig(config *tls.Config) ClientOption {
 	}
 }
 
+// WithReconnect makes the Client dial and log in again when a command finds
+// the connection lost, for example after the router rebooted or the network
+// dropped. Off by default.
+//
+// Reconnecting happens on the next command or Listen, using that call's
+// context and the address, credentials and options given to Dial. Callers
+// that arrive at the same time wait for the same attempt.
+//
+// Commands that were running when the connection was lost still return the
+// error, and running Listen streams end; they are never sent again, because
+// the router may already have carried them out. If a reconnect fails, calls
+// fail at once with that error for a while (one second at first, doubling up
+// to 30 seconds) before the next attempt, so a router that is down is not
+// flooded with logins. Close stops reconnecting for good.
+//
+//	client, err := api.Dial("192.168.88.1", "admin", "password",
+//	    api.WithReconnect(true),
+//	)
+func WithReconnect(enabled bool) ClientOption {
+	return func(c *clientConfig) {
+		c.reconnect = enabled
+	}
+}
+
+// WithOnReconnect sets a function that is called in its own goroutine after
+// each successful reconnect. Use it to log the event or to start Listen
+// streams again. It has no effect without WithReconnect.
+func WithOnReconnect(fn func()) ClientOption {
+	return func(c *clientConfig) {
+		c.onReconnect = fn
+	}
+}
+
 // WithTimeout sets the connection and login timeout.
 // This timeout applies to both the TCP dial and the login handshake.
 // After successful login, the timeout is cleared.
@@ -126,7 +191,12 @@ func resolveAddress(address string, useTLS bool) string {
 // newClientFromConn creates a Client from an existing connection.
 // This is used internally for unit testing with mock connections.
 func newClientFromConn(conn net.Conn) *Client {
-	return &Client{
+	return &Client{s: newSession(conn), now: time.Now}
+}
+
+// newSession wraps a connection that has not logged in yet.
+func newSession(conn net.Conn) *session {
+	return &session{
 		conn:    conn,
 		reader:  proto.NewReader(conn),
 		writer:  proto.NewWriter(conn),
@@ -172,6 +242,22 @@ func DialContext(ctx context.Context, address, username, password string, opts .
 	// Append default port if not specified in the address.
 	addr := resolveAddress(address, cfg.useTLS)
 
+	s, err := dialSession(ctx, cfg, addr, username, password)
+	if err != nil {
+		return nil, err
+	}
+	c := &Client{s: s, now: time.Now}
+	if cfg.reconnect {
+		c.redial = func(ctx context.Context) (*session, error) {
+			return dialSession(ctx, cfg, addr, username, password)
+		}
+		c.onReconnect = cfg.onReconnect
+	}
+	return c, nil
+}
+
+// dialSession connects to addr and logs in.
+func dialSession(ctx context.Context, cfg *clientConfig, addr, username, password string) (*session, error) {
 	var conn net.Conn
 	var err error
 
@@ -194,7 +280,7 @@ func DialContext(ctx context.Context, address, username, password string, opts .
 	}
 
 	// Initialize the client with protocol reader and writer.
-	c := newClientFromConn(conn)
+	c := newSession(conn)
 
 	// Apply login timeout to prevent hanging if the router doesn't respond.
 	if cfg.timeout > 0 {
@@ -222,8 +308,18 @@ func DialContext(ctx context.Context, address, username, password string, opts .
 
 // Close closes the underlying TCP connection to the RouterOS device.
 // Commands still waiting for a reply return an error wrapping net.ErrClosed,
-// and running Listen streams end.
+// and running Listen streams end. A Client created with WithReconnect does
+// not reconnect after Close.
 func (c *Client) Close() error {
+	c.mu.Lock()
+	c.closed = true
+	s := c.s
+	c.mu.Unlock()
+	return s.close()
+}
+
+// close closes the connection and marks it unusable.
+func (c *session) close() error {
 	c.mu.Lock()
 	if c.err == nil {
 		c.err = net.ErrClosed
@@ -240,7 +336,7 @@ func (c *Client) Close() error {
 // RouterOS < 6.43 uses MD5 challenge-response: the router replies with a
 // challenge token in the "ret" field of !done, and the client must compute
 // an MD5 hash and send it back. This is handled by loginLegacy.
-func (c *Client) login(username, password string) error {
+func (c *session) login(username, password string) error {
 	// Send the login command with credentials.
 	c.writer.BeginSentence()
 	c.writer.WriteWord("/login")
@@ -286,7 +382,7 @@ func (c *Client) login(username, password string) error {
 //	MD5(0x00 + password + challenge_bytes)
 //
 // and sends the result as a hex string prefixed with "00".
-func (c *Client) loginLegacy(username, password, challenge string) error {
+func (c *session) loginLegacy(username, password, challenge string) error {
 	// Decode the hex challenge from the router.
 	challengeBytes, err := hex.DecodeString(challenge)
 	if err != nil {
@@ -332,13 +428,13 @@ func (c *Client) loginLegacy(username, password, challenge string) error {
 
 // start launches the reader goroutine. Login runs before it, reading the
 // connection directly, so the reader starts with the first command.
-func (c *Client) start() {
+func (c *session) start() {
 	c.startOnce.Do(func() { go c.readLoop() })
 }
 
 // register gives req a new .tag and records it, before anything is sent, so
 // a reply that arrives quickly is not lost.
-func (c *Client) register(req *request) (string, error) {
+func (c *session) register(req *request) (string, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.err != nil {
@@ -352,21 +448,21 @@ func (c *Client) register(req *request) (string, error) {
 
 // nextTag returns a .tag that no command waits on, for a /cancel whose
 // replies are dropped.
-func (c *Client) nextTag() string {
+func (c *session) nextTag() string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.tagSeq++
 	return strconv.FormatUint(c.tagSeq, 10)
 }
 
-func (c *Client) unregister(tag string) {
+func (c *session) unregister(tag string) {
 	c.mu.Lock()
 	delete(c.pending, tag)
 	c.mu.Unlock()
 }
 
 // connErr reports why the connection is unusable. c.mu must be held.
-func (c *Client) connErr() error {
+func (c *session) connErr() error {
 	var fe *FatalError
 	if errors.As(c.err, &fe) {
 		return c.err
@@ -376,7 +472,7 @@ func (c *Client) connErr() error {
 
 // fail marks the connection unusable with cause and closes it. The reader
 // then ends every waiting command with cause.
-func (c *Client) fail(cause error) {
+func (c *session) fail(cause error) {
 	c.mu.Lock()
 	if c.err == nil {
 		c.err = cause
@@ -389,7 +485,7 @@ func (c *Client) fail(cause error) {
 // different goroutines are serialized. If ctx is canceled before the write
 // starts, nothing is sent; if it is canceled halfway through, the stream is
 // corrupt and the connection is closed.
-func (c *Client) send(ctx context.Context, tag, command string, params map[string]string, opts *requestOptions) error {
+func (c *session) send(ctx context.Context, tag, command string, params map[string]string, opts *requestOptions) error {
 	select {
 	case c.wsem <- struct{}{}:
 	case <-ctx.Done():
@@ -438,7 +534,7 @@ func (c *Client) send(ctx context.Context, tag, command string, params map[strin
 // with the same .tag. Sentences for a tag nobody waits on (the rest of a
 // canceled command, or the reply to a /cancel) are dropped. It runs until the
 // connection fails or is closed, then ends every waiting command.
-func (c *Client) readLoop() {
+func (c *session) readLoop() {
 	for {
 		sen, err := c.reader.ReadSentence()
 		if err != nil {
@@ -491,7 +587,7 @@ func (c *Client) readLoop() {
 
 // shutdown ends every waiting command after the connection stopped. The
 // first recorded cause (Close, a failed write, !fatal) wins over readErr.
-func (c *Client) shutdown(readErr error) {
+func (c *session) shutdown(readErr error) {
 	c.mu.Lock()
 	if c.err == nil {
 		c.err = readErr
@@ -520,16 +616,20 @@ func (c *Client) execute(ctx context.Context, command string, params map[string]
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("routeros: %w", err)
 	}
-	c.start()
+	s, err := c.session(ctx)
+	if err != nil {
+		return nil, err
+	}
+	s.start()
 
 	req := &request{done: make(chan struct{})}
-	tag, err := c.register(req)
+	tag, err := s.register(req)
 	if err != nil {
 		return nil, err
 	}
 
-	if err := c.send(ctx, tag, command, params, reqOpts); err != nil {
-		c.unregister(tag)
+	if err := s.send(ctx, tag, command, params, reqOpts); err != nil {
+		s.unregister(tag)
 		return nil, fmt.Errorf("routeros: send: %w", err)
 	}
 
@@ -537,14 +637,84 @@ func (c *Client) execute(ctx context.Context, command string, params map[string]
 	case <-req.done:
 		return req.reply, req.err
 	case <-ctx.Done():
-		c.cancelCommand(tag)
+		s.cancelCommand(tag)
 		return nil, fmt.Errorf("routeros: %w", ctx.Err())
 	}
 }
 
+// session returns the connection to use for a command. If the connection
+// is lost and reconnect is enabled, it dials again first; callers that
+// arrive during a reconnect wait for it. Otherwise it returns the current
+// connection, whose register reports why it cannot be used.
+func (c *Client) session(ctx context.Context) (*session, error) {
+	for {
+		c.mu.Lock()
+		cur := c.s
+		if c.redial == nil || c.closed || !cur.lost() {
+			c.mu.Unlock()
+			return cur, nil
+		}
+		if wait := c.redialing; wait != nil {
+			c.mu.Unlock()
+			select {
+			case <-wait:
+				continue
+			case <-ctx.Done():
+				return nil, fmt.Errorf("routeros: reconnect: %w", ctx.Err())
+			}
+		}
+		if c.now().Before(c.retryAt) {
+			err := c.lastErr
+			c.mu.Unlock()
+			return nil, fmt.Errorf("routeros: reconnect: %w", err)
+		}
+		wait := make(chan struct{})
+		c.redialing = wait
+		c.mu.Unlock()
+
+		next, err := c.redial(ctx)
+
+		c.mu.Lock()
+		c.redialing = nil
+		close(wait)
+		if err != nil {
+			// A canceled caller says nothing about the router, so it does
+			// not start a back-off.
+			if ctx.Err() == nil {
+				c.lastErr = err
+				c.wait = min(max(c.wait*2, reconnectMinWait), reconnectMaxWait)
+				c.retryAt = c.now().Add(c.wait)
+			}
+			c.mu.Unlock()
+			return nil, fmt.Errorf("routeros: reconnect: %w", err)
+		}
+		if c.closed {
+			// Close was called while dialing.
+			c.mu.Unlock()
+			_ = next.close()
+			return cur, nil
+		}
+		c.s = next
+		c.lastErr, c.wait, c.retryAt = nil, 0, time.Time{}
+		hook := c.onReconnect
+		c.mu.Unlock()
+		if hook != nil {
+			go hook()
+		}
+		return next, nil
+	}
+}
+
+// lost reports whether the connection can no longer be used.
+func (c *session) lost() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.err != nil
+}
+
 // cancelCommand sends /cancel for tag in the background. The command stays
 // registered so the reader consumes the rest of its replies.
-func (c *Client) cancelCommand(tag string) {
+func (c *session) cancelCommand(tag string) {
 	ct := c.nextTag()
 	go func() {
 		_ = c.send(context.Background(), ct, "/cancel", map[string]string{"tag": tag}, &requestOptions{})
