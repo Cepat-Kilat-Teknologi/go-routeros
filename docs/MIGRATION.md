@@ -97,4 +97,4 @@ What else changed:
 - New `api` package for v6 support
 - TLS support for both API Protocol and REST API
 - Context support for cancellation and timeouts
-- 100% test coverage
+- `api.WithReconnect` to keep one client across router reboots and dropped links
