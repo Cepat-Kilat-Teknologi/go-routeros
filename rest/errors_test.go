@@ -90,6 +90,7 @@ func TestParseAPIError_ReadError(t *testing.T) {
 	assert.Contains(t, apiErr.Message, "failed to read response body")
 }
 
+// mockErrorReadCloserForErrors is a response body whose Read always fails.
 type mockErrorReadCloserForErrors struct{}
 
 func (m *mockErrorReadCloserForErrors) Read(_ []byte) (int, error) {

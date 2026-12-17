@@ -10,6 +10,8 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
+// mockErrorConn is a net.Conn whose Close fails; every other method is a
+// no-op.
 type mockErrorConn struct{}
 
 func (m *mockErrorConn) Read([]byte) (int, error)         { return 0, nil }
@@ -66,7 +68,7 @@ func TestReplaceProtocol(t *testing.T) {
 	assert.Equal(t, "https://example.com", result)
 }
 
-func TestCloseConnection_Error(t *testing.T) {
+func TestCloseConnection_Error(_ *testing.T) {
 	mockConn := &mockErrorConn{}
 	closeConnection(mockConn)
 }
