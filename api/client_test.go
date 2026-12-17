@@ -64,9 +64,9 @@ func (m *mockServer) writeSentence(words ...string) error {
 
 // pendingCount reports how many commands are waiting for replies.
 func pendingCount(c *Client) int {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return len(c.pending)
+	c.s.mu.Lock()
+	defer c.s.mu.Unlock()
+	return len(c.s.pending)
 }
 
 func (m *mockServer) close() {
@@ -92,7 +92,7 @@ func TestDial_PostV643(t *testing.T) {
 	go srv.handleLogin()
 
 	client := newClientFromConn(clientConn)
-	err := client.login("admin", "")
+	err := client.s.login("admin", "")
 	require.NoError(t, err)
 	client.Close()
 }
@@ -104,7 +104,7 @@ func TestDial_PreV643(t *testing.T) {
 	go srv.handleLoginLegacy("abcdef0123456789")
 
 	client := newClientFromConn(clientConn)
-	err := client.login("admin", "secret")
+	err := client.s.login("admin", "secret")
 	require.NoError(t, err)
 	client.Close()
 }
@@ -120,7 +120,7 @@ func TestDial_LoginFailure(t *testing.T) {
 	}()
 
 	client := newClientFromConn(clientConn)
-	err := client.login("admin", "wrong")
+	err := client.s.login("admin", "wrong")
 	require.Error(t, err)
 
 	de, ok := err.(*DeviceError)
@@ -153,7 +153,7 @@ func TestClient_Print(t *testing.T) {
 	}()
 
 	client := newClientFromConn(clientConn)
-	require.NoError(t, client.login("admin", ""))
+	require.NoError(t, client.s.login("admin", ""))
 
 	reply, err := client.Print(context.Background(), "/ip/address")
 	require.NoError(t, err)
@@ -180,7 +180,7 @@ func TestClient_Print_WithProplist(t *testing.T) {
 	}()
 
 	client := newClientFromConn(clientConn)
-	require.NoError(t, client.login("admin", ""))
+	require.NoError(t, client.s.login("admin", ""))
 
 	reply, err := client.Print(context.Background(), "/ip/address",
 		WithProplist("address", "interface"),
@@ -202,7 +202,7 @@ func TestClient_Print_WithQuery(t *testing.T) {
 	}()
 
 	client := newClientFromConn(clientConn)
-	require.NoError(t, client.login("admin", ""))
+	require.NoError(t, client.s.login("admin", ""))
 
 	reply, err := client.Print(context.Background(), "/interface",
 		WithQuery("?type=ether"),
@@ -228,7 +228,7 @@ func TestClient_Add(t *testing.T) {
 	}()
 
 	client := newClientFromConn(clientConn)
-	require.NoError(t, client.login("admin", ""))
+	require.NoError(t, client.s.login("admin", ""))
 
 	reply, err := client.Add(context.Background(), "/ip/address", map[string]string{
 		"address":   "10.0.0.1/24",
@@ -255,7 +255,7 @@ func TestClient_Set(t *testing.T) {
 	}()
 
 	client := newClientFromConn(clientConn)
-	require.NoError(t, client.login("admin", ""))
+	require.NoError(t, client.s.login("admin", ""))
 
 	_, err := client.Set(context.Background(), "/ip/address", map[string]string{
 		".id":     "*1",
@@ -280,7 +280,7 @@ func TestClient_Remove(t *testing.T) {
 	}()
 
 	client := newClientFromConn(clientConn)
-	require.NoError(t, client.login("admin", ""))
+	require.NoError(t, client.s.login("admin", ""))
 
 	_, err := client.Remove(context.Background(), "/ip/address", "*1")
 	require.NoError(t, err)
@@ -301,7 +301,7 @@ func TestClient_Run(t *testing.T) {
 	}()
 
 	client := newClientFromConn(clientConn)
-	require.NoError(t, client.login("admin", ""))
+	require.NoError(t, client.s.login("admin", ""))
 
 	_, err := client.Run(context.Background(), "/system/reboot", nil)
 	require.NoError(t, err)
@@ -321,7 +321,7 @@ func TestClient_TrapError(t *testing.T) {
 	}()
 
 	client := newClientFromConn(clientConn)
-	require.NoError(t, client.login("admin", ""))
+	require.NoError(t, client.s.login("admin", ""))
 
 	_, err := client.Print(context.Background(), "/nonexistent")
 	require.Error(t, err)
@@ -344,7 +344,7 @@ func TestClient_FatalError(t *testing.T) {
 	}()
 
 	client := newClientFromConn(clientConn)
-	require.NoError(t, client.login("admin", ""))
+	require.NoError(t, client.s.login("admin", ""))
 
 	_, err := client.Print(context.Background(), "/ip/address")
 	require.Error(t, err)
@@ -367,7 +367,7 @@ func TestClient_Auth(t *testing.T) {
 	}()
 
 	client := newClientFromConn(clientConn)
-	require.NoError(t, client.login("admin", ""))
+	require.NoError(t, client.s.login("admin", ""))
 
 	reply, err := client.Auth(context.Background())
 	require.NoError(t, err)
@@ -491,7 +491,7 @@ func TestLogin_FatalError(t *testing.T) {
 	}()
 
 	client := newClientFromConn(clientConn)
-	err := client.login("admin", "")
+	err := client.s.login("admin", "")
 	require.Error(t, err)
 	_, ok := err.(*FatalError)
 	assert.True(t, ok)
@@ -504,7 +504,7 @@ func TestLogin_WriteError(t *testing.T) {
 	srv.close()
 
 	client := newClientFromConn(clientConn)
-	err := client.login("admin", "")
+	err := client.s.login("admin", "")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "login write")
 }
@@ -519,7 +519,7 @@ func TestLogin_ReadError(t *testing.T) {
 	}()
 
 	client := newClientFromConn(clientConn)
-	err := client.login("admin", "")
+	err := client.s.login("admin", "")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "login read")
 }
@@ -535,7 +535,7 @@ func TestLoginLegacy_InvalidHexChallenge(t *testing.T) {
 	}()
 
 	client := newClientFromConn(clientConn)
-	err := client.login("admin", "secret")
+	err := client.s.login("admin", "secret")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "decode challenge")
 }
@@ -555,7 +555,7 @@ func TestLoginLegacy_FatalError(t *testing.T) {
 	}()
 
 	client := newClientFromConn(clientConn)
-	err := client.login("admin", "secret")
+	err := client.s.login("admin", "secret")
 	require.Error(t, err)
 	_, ok := err.(*FatalError)
 	assert.True(t, ok)
@@ -574,7 +574,7 @@ func TestLoginLegacy_TrapError(t *testing.T) {
 	}()
 
 	client := newClientFromConn(clientConn)
-	err := client.login("admin", "secret")
+	err := client.s.login("admin", "secret")
 	require.Error(t, err)
 	de, ok := err.(*DeviceError)
 	require.True(t, ok)
@@ -593,7 +593,7 @@ func TestLoginLegacy_WriteError(t *testing.T) {
 	}()
 
 	client := newClientFromConn(clientConn)
-	err := client.login("admin", "secret")
+	err := client.s.login("admin", "secret")
 	require.Error(t, err)
 }
 
@@ -609,7 +609,7 @@ func TestLoginLegacy_ReadError(t *testing.T) {
 	}()
 
 	client := newClientFromConn(clientConn)
-	err := client.login("admin", "secret")
+	err := client.s.login("admin", "secret")
 	require.Error(t, err)
 }
 
@@ -622,7 +622,7 @@ func TestExecute_SendCommandError(t *testing.T) {
 	}()
 
 	client := newClientFromConn(clientConn)
-	require.NoError(t, client.login("admin", ""))
+	require.NoError(t, client.s.login("admin", ""))
 
 	// Wait for server to close
 	time.Sleep(10 * time.Millisecond)
@@ -643,7 +643,7 @@ func TestReadReply_ReadError(t *testing.T) {
 	}()
 
 	client := newClientFromConn(clientConn)
-	require.NoError(t, client.login("admin", ""))
+	require.NoError(t, client.s.login("admin", ""))
 
 	_, err := client.Print(context.Background(), "/ip/address")
 	require.Error(t, err)
@@ -710,7 +710,7 @@ func TestClient_EmptyReply(t *testing.T) {
 	}()
 
 	client := newClientFromConn(clientConn)
-	require.NoError(t, client.login("admin", ""))
+	require.NoError(t, client.s.login("admin", ""))
 
 	reply, err := client.Print(context.Background(), "/ip/address")
 	require.NoError(t, err)
@@ -733,7 +733,7 @@ func TestClient_EmptyReply_V718(t *testing.T) {
 	}()
 
 	client := newClientFromConn(clientConn)
-	require.NoError(t, client.login("admin", ""))
+	require.NoError(t, client.s.login("admin", ""))
 
 	reply, err := client.Print(context.Background(), "/ip/address")
 	require.NoError(t, err)
@@ -780,7 +780,7 @@ func TestClient_ContextCancel(t *testing.T) {
 	}()
 
 	client := newClientFromConn(clientConn)
-	require.NoError(t, client.login("admin", ""))
+	require.NoError(t, client.s.login("admin", ""))
 
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
@@ -804,7 +804,7 @@ func TestClient_ContextDeadline(t *testing.T) {
 	}()
 
 	client := newClientFromConn(clientConn)
-	require.NoError(t, client.login("admin", ""))
+	require.NoError(t, client.s.login("admin", ""))
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -826,7 +826,7 @@ func TestClient_ContextCancel_NoDeadline(t *testing.T) {
 	}()
 
 	client := newClientFromConn(clientConn)
-	require.NoError(t, client.login("admin", ""))
+	require.NoError(t, client.s.login("admin", ""))
 	defer client.Close()
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -846,7 +846,7 @@ func TestClient_ContextAlreadyCanceled(t *testing.T) {
 	go srv.handleLogin()
 
 	client := newClientFromConn(clientConn)
-	require.NoError(t, client.login("admin", ""))
+	require.NoError(t, client.s.login("admin", ""))
 	defer client.Close()
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -870,7 +870,7 @@ func TestClient_ContextNotCanceled_ConnReusable(t *testing.T) {
 	}()
 
 	client := newClientFromConn(clientConn)
-	require.NoError(t, client.login("admin", ""))
+	require.NoError(t, client.s.login("admin", ""))
 	defer client.Close()
 
 	for i := 0; i < 2; i++ {
@@ -928,7 +928,7 @@ func TestClient_ContextCancel_DuringSend(t *testing.T) {
 	}()
 
 	client := newClientFromConn(clientConn)
-	require.NoError(t, client.login("admin", ""))
+	require.NoError(t, client.s.login("admin", ""))
 	<-loggedIn
 	defer client.Close()
 
