@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `api.WithReconnect`: after the connection is lost, the next command or `Listen` dials and logs in again with the same settings. Commands that were running are not sent again, and failed attempts back off from one second to 30 seconds. Off by default.
+- `api.WithOnReconnect`: a function called after each successful reconnect, for logging or starting `Listen` streams again.
+- `example/api/reconnect`.
+
 ## [0.5.0] - 2026-12-14
 
 ### Security
