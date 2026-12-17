@@ -18,6 +18,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// mockServer plays the router side of a net.Pipe: tests read the sentences
+// the client sends and write the replies a router would.
 type mockServer struct {
 	conn    net.Conn
 	reader  *proto.Reader
@@ -25,6 +27,7 @@ type mockServer struct {
 	lastTag string // .tag of the last sentence read; added to replies
 }
 
+// newMockServer returns a mock router and the client end of the pipe.
 func newMockServer(t *testing.T) (*mockServer, net.Conn) {
 	t.Helper()
 	server, client := net.Pipe()
@@ -69,15 +72,19 @@ func pendingCount(c *Client) int {
 	return len(c.s.pending)
 }
 
+// close closes the router end, which the client sees as a dropped connection.
 func (m *mockServer) close() {
 	m.conn.Close()
 }
 
+// handleLogin answers a RouterOS 6.43+ login.
 func (m *mockServer) handleLogin() {
 	m.readSentence()
 	m.writeSentence("!done")
 }
 
+// handleLoginLegacy answers a pre-6.43 login: it sends challenge, then
+// accepts the MD5 response without checking it.
 func (m *mockServer) handleLoginLegacy(challenge string) {
 	m.readSentence()
 	m.writeSentence("!done", "=ret="+challenge)
