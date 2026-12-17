@@ -21,7 +21,7 @@ Go client for [MikroTik RouterOS](https://mikrotik.com/): the **REST API** (Rout
 - One `api.Client` can be shared by many goroutines. Each command carries its own `.tag`, so replies never get mixed up.
 - `api.WithReconnect(true)` dials again after the router reboots or the link drops, without sending any command twice.
 - `Listen` streams `/interface/listen`, `/log/listen` or `/interface/monitor-traffic` on a channel.
-- 100% test coverage, and tested against real routers and CHR (see [Tested on](#tested-on)).
+- Tested against real routers and CHR (see [Tested on](#tested-on)).
 
 ## Install
 
@@ -132,7 +132,7 @@ API reference: [pkg.go.dev](https://pkg.go.dev/github.com/Cepat-Kilat-Teknologi/
 | 7.25.3 | CHR arm64 | ✅ | ✅ | - | - |
 | 6.49.24 | CHR x86_64 | ✅ | - | - | - |
 
-A dash means not tested on that version; REST does not exist on v6.
+A dash means not tested on that version; REST does not exist on v6. `WithReconnect` was tested on 7.25.3 and 6.49.24 (router rebooted under load) and on 6.49.19 (connections reset by a firewall rule).
 
 ## Contributing
 
