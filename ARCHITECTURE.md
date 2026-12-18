@@ -126,6 +126,20 @@ starts a back-off of one second, doubling to 30 seconds, during which calls
 return the last dial error without dialing. `Close` sets `Client.closed`,
 which stops reconnecting.
 
+A router can also go quiet without closing the socket; RouterOS 6 does this
+when a connection is flooded with commands. Two options deal with it:
+
+- `WithMaxInFlight` gives the `Client` a buffered channel, `inflight`. `execute`
+  puts a token in it before touching the session and stores the channel in
+  `request.slot`. `request.finish` takes the token back when the command
+  is over for the router: on `!done`, in `shutdown`, or when the command was
+  never sent. A caller that stops waiting does not free the slot. `Listen`
+  takes no slot.
+- `WithCancelTimeout` sets `session.cancelTimeout`. `session.sendCancel`
+  registers each `/cancel` under its own tag, and `watchCancel` calls
+  `fail(ErrCancelTimeout)` if no answer arrives in time. That turns a quiet
+  router into a lost session, which `WithReconnect` then replaces.
+
 ### Wire format (`api/proto`)
 
 A sentence is a list of words followed by an empty word. Each word is
