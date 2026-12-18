@@ -154,17 +154,24 @@ new client to continue, or create the client with `WithReconnect`.
 The client itself has no limit on how many commands share a connection, but
 routers do. In our tests, RouterOS 6 sometimes stopped answering a
 connection once a few hundred commands were queued on it at the same time
-(400 always went through; 600 and 800 sometimes stalled). It did not close
-the connection or send an error: it simply went quiet. RouterOS 7 handled
-2000 at once and closed the connection at 3000 and above. The same happened
-with a bare connection that does not use this client, so it is router
-behavior.
+(600 and 800 sometimes stalled; with 200, and with 100 under heavy writes,
+it happened now and then). It did not close the connection or send an
+error: it simply went quiet. RouterOS 7 handled 2000 at once and closed the
+connection at 3000 and above. The same happened with a bare connection that
+does not use this client, so it is router behavior.
+
+With a limit of 50, RouterOS 6 kept answering in every test, reads and
+writes alike, and throughput was the same as with higher limits: the router
+sets the pace, not the number of queued commands. Those tests ran 2000
+goroutines on one client against RouterOS 6.49.19 (real hardware), and
+6.49.24 and 7.25.3 (CHR), through link resets, reboots, Listen streams
+opened and canceled thousands of times, and 2000 goroutines writing at once.
 
 Two options keep a busy client clear of this:
 
 ```go
 client, err := api.Dial("192.168.88.1", "admin", "password",
-    api.WithMaxInFlight(100),              // at most 100 commands on the router at once
+    api.WithMaxInFlight(50),               // at most 50 commands on the router at once
     api.WithCancelTimeout(10*time.Second), // close a connection the router stopped answering
     api.WithReconnect(true),               // and dial again on the next call
 )
@@ -174,7 +181,9 @@ client, err := api.Dial("192.168.88.1", "admin", "password",
   further callers wait in the client until a slot is free or their context
   ends. A command keeps its slot until the router is done with it: if the
   caller's context ends first, the slot comes back when the router answers
-  the `/cancel`. `Listen` streams do not take slots.
+  the `/cancel`. `Listen` streams do not take slots, so keep their number
+  modest on RouterOS 6: hundreds of streams opened and canceled every second
+  slow every other command down.
 - **`WithCancelTimeout(d)`** treats a `/cancel` that gets no answer within `d`
   as a router that stopped answering. The connection is closed, waiting
   commands return an error wrapping `api.ErrCancelTimeout`, and `Listen`

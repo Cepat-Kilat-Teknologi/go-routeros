@@ -62,10 +62,10 @@ func run(addr, user, pass string, workers int) error {
 	client, err := api.DialContext(ctx, addr, user, pass,
 		api.WithTimeout(5*time.Second), // bounds every dial and login, including reconnects
 		api.WithReconnect(true),
-		// At most 100 commands wait on the router at once; other workers
+		// At most 50 commands wait on the router at once; other workers
 		// queue in the client. RouterOS 6 can stop answering a connection
-		// flooded with many hundreds.
-		api.WithMaxInFlight(100),
+		// flooded with commands.
+		api.WithMaxInFlight(50),
 		// If the router does not answer a /cancel within 10 seconds it has
 		// stopped answering: close the connection so the next call
 		// reconnects instead of every call waiting out its own timeout.

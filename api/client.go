@@ -196,10 +196,12 @@ func WithOnReconnect(fn func()) ClientOption {
 // connection at the same time. Further callers wait for a free slot, or
 // until their context ends. Zero or less means no limit, the default.
 //
-// RouterOS 6 can stop answering a connection that has many hundreds of
-// commands queued on it at once, without closing it or reporting an error.
-// A limit of about 100 keeps a busy client well clear of that. RouterOS 7
-// copes with more, but a limit still keeps bursts short.
+// RouterOS 6 can stop answering a connection that has a few hundred
+// commands queued on it at once, without closing it or reporting an error;
+// under heavy writes it happened with as few as 100. A limit of 50 kept it
+// answering in every test and cost no throughput, because the router, not
+// the number of queued commands, sets the pace. RouterOS 7 copes with more,
+// but a limit still keeps bursts short.
 //
 // The limit covers Run, Print and the other request methods. Listen streams
 // are not counted, because they stay open for a long time and would hold
@@ -208,10 +210,11 @@ func WithOnReconnect(fn func()) ClientOption {
 // once the router answers the /cancel, or when the connection closes. So a
 // slow router never has more commands than the limit queued on it. Pair it
 // with WithCancelTimeout, so slots held by a router that stopped answering
-// are freed when the connection is closed.
+// are freed when the connection is closed. Keep the number of Listen streams
+// modest on RouterOS 6 for the same reason.
 //
 //	client, err := api.Dial("192.168.88.1", "admin", "password",
-//	    api.WithMaxInFlight(100),
+//	    api.WithMaxInFlight(50),
 //	)
 func WithMaxInFlight(n int) ClientOption {
 	return func(c *clientConfig) {

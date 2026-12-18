@@ -67,12 +67,12 @@ func ExampleDeviceError() {
 }
 
 func ExampleWithMaxInFlight() {
-	// Many goroutines share one client, but at most 100 commands wait on
+	// Many goroutines share one client, but at most 50 commands wait on
 	// the router at a time; the rest queue in the client. WithCancelTimeout
 	// closes the connection if the router stops answering, which also frees
 	// the slots its unanswered commands held.
 	client, err := api.Dial("192.168.88.1", "admin", "",
-		api.WithMaxInFlight(100),
+		api.WithMaxInFlight(50),
 		api.WithCancelTimeout(10*time.Second),
 		api.WithReconnect(true),
 	)
