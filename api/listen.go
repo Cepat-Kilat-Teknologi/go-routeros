@@ -128,7 +128,10 @@ func (l *ListenReply) Chan() <-chan *proto.Sentence {
 // has ended, does nothing.
 //
 // If the /cancel cannot be written, the connection is closed so the stream
-// does not wait for a reply that will never come.
+// does not wait for a reply that will never come. If it is written but the
+// router never answers, the stream waits, unless the client was created with
+// WithCancelTimeout: then the connection is closed after that time and Err
+// wraps ErrCancelTimeout.
 func (l *ListenReply) Cancel(ctx context.Context) error {
 	l.mu.Lock()
 	if l.ended || l.cancelSent {
@@ -139,7 +142,7 @@ func (l *ListenReply) Cancel(ctx context.Context) error {
 	close(l.canceled)
 	l.mu.Unlock()
 
-	if err := l.s.send(ctx, l.s.nextTag(), "/cancel", map[string]string{"tag": l.tag}, &requestOptions{}); err != nil {
+	if err := l.s.sendCancel(ctx, l.tag); err != nil {
 		l.s.fail(err)
 		return fmt.Errorf("routeros: listen cancel: %w", err)
 	}
