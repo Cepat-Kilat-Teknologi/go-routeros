@@ -17,11 +17,12 @@ a `context.Context` on every call.
 ```
 go-routeros/
 ├── api/                  API Protocol client
-│   ├── client.go         Client, Dial/DialContext, login, command methods, reader
+│   ├── client.go         Client, Dial/DialContext, login, command methods, reader,
+│   │                     reconnect, in-flight limit, /cancel watch
 │   ├── listen.go         Listen and ListenReply (streaming commands)
 │   ├── options.go        WithProplist, WithQuery
 │   ├── reply.go          Reply
-│   ├── errors.go         DeviceError (!trap), FatalError (!fatal)
+│   ├── errors.go         DeviceError (!trap), FatalError (!fatal), ErrCancelTimeout
 │   ├── constant.go       Reply words, default ports
 │   ├── doc.go            Package documentation
 │   └── proto/            Wire format
