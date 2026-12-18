@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -15,12 +16,24 @@ import (
 )
 
 // fakeRouter accepts API connections on a local port, logs every one in and
-// answers each command with !done. A command named /drop closes the
-// connection instead of answering, the way a lost link would.
+// answers each command with !done. A few command names behave differently:
+//
+//   - /drop closes the connection, the way a lost link would.
+//   - /stall makes the router stop answering anything on that connection
+//     while it keeps reading, the way RouterOS 6 does when flooded.
+//   - /slow is answered after slowFor; maxOpen records the most /slow
+//     commands that waited for an answer at the same time on one
+//     connection.
+//   - /stream is never answered on its own, like a Listen command; a
+//     /cancel for it ends it with an "interrupted" !trap and !done.
+//   - /cancel is answered with !done, or with a !trap first when
+//     trapCancel is set, as RouterOS does for a command that already ended.
 type fakeRouter struct {
-	ln     net.Listener
-	logins atomic.Int32
-	drops  atomic.Int32
+	ln         net.Listener
+	logins     atomic.Int32
+	drops      atomic.Int32
+	maxOpen    atomic.Int32 // most /slow commands open at once on one connection
+	trapCancel atomic.Bool
 
 	mu    sync.Mutex
 	conns []net.Conn
@@ -55,12 +68,28 @@ func (r *fakeRouter) accept() {
 	}
 }
 
+// slowFor is how long the fake router takes to answer /slow.
+const slowFor = 20 * time.Millisecond
+
+// noteOpen records n as a candidate for maxOpen.
+func (r *fakeRouter) noteOpen(n int32) {
+	for {
+		m := r.maxOpen.Load()
+		if n <= m || r.maxOpen.CompareAndSwap(m, n) {
+			return
+		}
+	}
+}
+
 // serve logs one connection in and answers its commands until it fails.
 func (r *fakeRouter) serve(conn net.Conn) {
 	defer conn.Close()
 	rd := proto.NewReader(conn)
 	w := proto.NewWriter(conn)
+	var wmu sync.Mutex // /slow answers are written from other goroutines
 	reply := func(words ...string) error {
+		wmu.Lock()
+		defer wmu.Unlock()
 		w.BeginSentence()
 		for _, word := range words {
 			w.WriteWord(word)
@@ -74,14 +103,63 @@ func (r *fakeRouter) serve(conn net.Conn) {
 		return
 	}
 	r.logins.Add(1)
+	stalled := false
+	// slow holds the tags of /slow commands on this connection that are
+	// neither answered nor canceled.
+	var slowMu sync.Mutex
+	slow := map[string]bool{}
+	endSlow := func(tag string) bool {
+		slowMu.Lock()
+		defer slowMu.Unlock()
+		if !slow[tag] {
+			return false
+		}
+		delete(slow, tag)
+		return true
+	}
 	for {
 		sen, err := rd.ReadSentence()
 		if err != nil {
 			return
 		}
-		if sen.Word == "/drop" {
+		if stalled {
+			continue
+		}
+		// Print sends name/print; treat it the same as the bare name.
+		switch strings.TrimSuffix(sen.Word, "/print") {
+		case "/drop":
 			r.drops.Add(1)
 			return
+		case "/stall":
+			stalled = true
+			continue
+		case "/stream":
+			continue
+		case "/slow":
+			slowMu.Lock()
+			slow[sen.Tag] = true
+			r.noteOpen(int32(len(slow)))
+			slowMu.Unlock()
+			go func(tag string) {
+				time.Sleep(slowFor)
+				if endSlow(tag) {
+					_ = reply("!done", ".tag="+tag)
+				}
+			}(sen.Tag)
+			continue
+		case "/cancel":
+			if r.trapCancel.Load() {
+				err = reply("!trap", ".tag="+sen.Tag, "=message=no such command")
+			} else if target, ok := sen.Get("tag"); ok {
+				endSlow(target) // a canceled command stops, as on RouterOS
+				err = reply("!trap", ".tag="+target, "=category=2", "=message=interrupted")
+				if err == nil {
+					err = reply("!done", ".tag="+target)
+				}
+			}
+			if err != nil {
+				return
+			}
 		}
 		if reply("!done", ".tag="+sen.Tag) != nil {
 			return
