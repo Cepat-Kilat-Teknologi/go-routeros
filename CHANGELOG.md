@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-18
+
 ### Added
 
 - `api.WithMaxInFlight`: limits how many commands wait on the router at once; other callers queue in the client. A command keeps its slot until the router is done with it. `Listen` streams are not counted. No limit by default.
@@ -161,7 +163,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 100% test coverage across all packages
 - golangci-lint integration
 
-[Unreleased]: https://github.com/Cepat-Kilat-Teknologi/go-routeros/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/Cepat-Kilat-Teknologi/go-routeros/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/Cepat-Kilat-Teknologi/go-routeros/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/Cepat-Kilat-Teknologi/go-routeros/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/Cepat-Kilat-Teknologi/go-routeros/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/Cepat-Kilat-Teknologi/go-routeros/compare/v0.3.0...v0.4.0
