@@ -2,8 +2,10 @@ package api_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
+	"sync"
 	"time"
 
 	"github.com/Cepat-Kilat-Teknologi/go-routeros/api"
@@ -62,6 +64,39 @@ func ExampleDeviceError() {
 			fmt.Printf("Category: %d, Message: %s\n", de.Category, de.Message)
 		}
 	}
+}
+
+func ExampleWithMaxInFlight() {
+	// Many goroutines share one client, but at most 50 commands wait on
+	// the router at a time; the rest queue in the client. WithCancelTimeout
+	// closes the connection if the router stops answering, which also frees
+	// the slots its unanswered commands held.
+	client, err := api.Dial("192.168.88.1", "admin", "",
+		api.WithMaxInFlight(50),
+		api.WithCancelTimeout(10*time.Second),
+		api.WithReconnect(true),
+	)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer client.Close()
+
+	var wg sync.WaitGroup
+	for range 2000 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			if _, err := client.Print(ctx, "/ppp/active", api.WithProplist("name")); err != nil {
+				if errors.Is(err, api.ErrCancelTimeout) {
+					log.Println("router stopped answering; the next call reconnects")
+				}
+				return
+			}
+		}()
+	}
+	wg.Wait()
 }
 
 func ExampleWithReconnect() {

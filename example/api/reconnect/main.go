@@ -13,6 +13,10 @@
 // running fail, the next ones reconnect, and the log stream comes back.
 // Stop it with Ctrl+C.
 //
+// The client also limits how many commands wait on the router at once and
+// closes the connection if the router stops answering, so the example holds
+// up with hundreds of workers (-workers 500).
+//
 //	go run ./example/api/reconnect -addr 192.168.88.1 -user admin -pass secret
 package main
 
@@ -58,6 +62,14 @@ func run(addr, user, pass string, workers int) error {
 	client, err := api.DialContext(ctx, addr, user, pass,
 		api.WithTimeout(5*time.Second), // bounds every dial and login, including reconnects
 		api.WithReconnect(true),
+		// At most 50 commands wait on the router at once; other workers
+		// queue in the client. RouterOS 6 can stop answering a connection
+		// flooded with commands.
+		api.WithMaxInFlight(50),
+		// If the router does not answer a /cancel within 10 seconds it has
+		// stopped answering: close the connection so the next call
+		// reconnects instead of every call waiting out its own timeout.
+		api.WithCancelTimeout(10*time.Second),
 		api.WithOnReconnect(func() {
 			log.Println("reconnected")
 			select {
@@ -175,6 +187,8 @@ func report(what string, err error) {
 		log.Printf("%s: router refused the command: %s", what, de.Message)
 	case errors.As(err, &fe):
 		log.Printf("%s: router closed the session: %s", what, fe.Message)
+	case errors.Is(err, api.ErrCancelTimeout):
+		log.Printf("%s: router stopped answering, connection closed; will reconnect", what)
 	case errors.Is(err, net.ErrClosed):
 		log.Printf("%s: client closed", what)
 	default:

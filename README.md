@@ -20,6 +20,7 @@ Go client for [MikroTik RouterOS](https://mikrotik.com/): the **REST API** (Rout
 - Every call takes a `context.Context`. Canceling it sends `/cancel` to the router, and the connection stays usable.
 - One `api.Client` can be shared by many goroutines. Each command carries its own `.tag`, so replies never get mixed up.
 - `api.WithReconnect(true)` dials again after the router reboots or the link drops, without sending any command twice.
+- `api.WithMaxInFlight` and `api.WithCancelTimeout` keep thousands of goroutines on one client safe on RouterOS 6, which can stop answering a flooded connection.
 - `Listen` streams `/interface/listen`, `/log/listen` or `/interface/monitor-traffic` on a channel.
 - Tested against real routers and CHR (see [Tested on](#tested-on)).
 
@@ -132,7 +133,7 @@ API reference: [pkg.go.dev](https://pkg.go.dev/github.com/Cepat-Kilat-Teknologi/
 | 7.25.3 | CHR arm64 | ✅ | ✅ | - | - |
 | 6.49.24 | CHR x86_64 | ✅ | - | - | - |
 
-A dash means not tested on that version; REST does not exist on v6. `WithReconnect` was tested on 7.25.3 and 6.49.24 (router rebooted under load) and on 6.49.19 (connections reset by a firewall rule).
+A dash means not tested on that version; REST does not exist on v6. `WithReconnect` was tested on 7.25.3 and 6.49.24 (router rebooted under load) and on 6.49.19 (connections reset by a firewall rule). `WithMaxInFlight` and `WithCancelTimeout` were tested with 2000 goroutines on one client against all three.
 
 ## Contributing
 

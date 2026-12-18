@@ -86,6 +86,8 @@ client, err := api.Dial("192.168.88.1:9000", "admin", "password")
 | `WithTimeout(time.Duration)` | Timeout for the dial and login only; use a context for each command | No timeout |
 | `WithReconnect(bool)` | Dial and log in again on the next command after the connection is lost (see [Reconnecting](#reconnecting)) | `false` |
 | `WithOnReconnect(func())` | Called in its own goroutine after each successful reconnect | `nil` |
+| `WithMaxInFlight(int)` | Most commands waiting on the router at once; other callers queue in the client (see [Many goroutines on one connection](#many-goroutines-on-one-connection)) | No limit |
+| `WithCancelTimeout(time.Duration)` | Close the connection with `ErrCancelTimeout` if the router does not answer a `/cancel` in time | Wait forever |
 
 **Default ports:**
 - Plain TCP: `8728`
@@ -147,6 +149,51 @@ If the connection fails (a read error, `!fatal`, or `Close`), every waiting
 command and stream ends with that error, and later calls fail at once. Dial a
 new client to continue, or create the client with `WithReconnect`.
 
+### Many goroutines on one connection
+
+The client itself has no limit on how many commands share a connection, but
+routers do. In our tests, RouterOS 6 sometimes stopped answering a
+connection once a few hundred commands were queued on it at the same time
+(600 and 800 sometimes stalled; with 200, and with 100 under heavy writes,
+it happened now and then). It did not close the connection or send an
+error: it simply went quiet. RouterOS 7 handled 2000 at once and closed the
+connection at 3000 and above. The same happened with a bare connection that
+does not use this client, so it is router behavior.
+
+With a limit of 50, RouterOS 6 kept answering in every test, reads and
+writes alike, and throughput was the same as with higher limits: the router
+sets the pace, not the number of queued commands. Those tests ran 2000
+goroutines on one client against RouterOS 6.49.19 (real hardware), and
+6.49.24 and 7.25.3 (CHR), through link resets, reboots, Listen streams
+opened and canceled thousands of times, and 2000 goroutines writing at once.
+
+Two options keep a busy client clear of this:
+
+```go
+client, err := api.Dial("192.168.88.1", "admin", "password",
+    api.WithMaxInFlight(50),               // at most 50 commands on the router at once
+    api.WithCancelTimeout(10*time.Second), // close a connection the router stopped answering
+    api.WithReconnect(true),               // and dial again on the next call
+)
+```
+
+- **`WithMaxInFlight(n)`** lets at most `n` commands wait on the router;
+  further callers wait in the client until a slot is free or their context
+  ends. A command keeps its slot until the router is done with it: if the
+  caller's context ends first, the slot comes back when the router answers
+  the `/cancel`. `Listen` streams do not take slots, so keep their number
+  modest on RouterOS 6: hundreds of streams opened and canceled every second
+  slow every other command down.
+- **`WithCancelTimeout(d)`** treats a `/cancel` that gets no answer within `d`
+  as a router that stopped answering. The connection is closed, waiting
+  commands return an error wrapping `api.ErrCancelTimeout`, and `Listen`
+  streams end with it. With `WithReconnect`, the next call dials again.
+  Without this option, a quiet router leaves every later call waiting for its
+  own context to end, and a canceled `Listen` never finishes.
+
+Thousands of goroutines can share one client this way; the limit only
+decides how many of them talk to the router at a time.
+
 ### Reconnecting
 
 A long-running program, such as an ISP billing service, can keep one client
@@ -173,6 +220,9 @@ call at the same time share one attempt.
   second, then 2, 4 and so on up to 30 seconds, before the next attempt. A
   successful reconnect resets the wait.
 - **`Close` is final.** A closed client does not reconnect.
+- **A router that goes quiet** without closing the connection is not seen as
+  lost. Add `WithCancelTimeout` so such a connection is closed and the next
+  call reconnects.
 
 ## Retrieving Data (Print)
 
@@ -360,6 +410,9 @@ Notes:
 - `Listen` returns once the command is written, not once the router has started
   it. Changes made right after it returns can be missed.
 - If `/cancel` cannot be written, the connection is closed.
+- If the router never answers the `/cancel`, the stream waits for it, unless
+  the client has `WithCancelTimeout`: then the connection is closed after that
+  time and `Err` wraps `api.ErrCancelTimeout`.
 - A router that is shut down normally ends the command with `!done`, so `Err()`
   is `nil`. If `Chan` closes and you did not cancel, redial and listen again.
 - See [`example/api/listen`](../example/api/listen/main.go) for a full program.
@@ -394,6 +447,10 @@ Trap categories:
 | 5 | API-related failure |
 | 6 | TTY-related failure |
 | 7 | Value from `:return` |
+
+**`api.ErrCancelTimeout`**: the router did not answer a `/cancel` within the
+time set by `WithCancelTimeout`, so the client closed the connection. Check it
+with `errors.Is(err, api.ErrCancelTimeout)`.
 
 **`*api.FatalError`**: returned when RouterOS sends a `!fatal` response. The connection is closed by the router:
 

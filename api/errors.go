@@ -1,6 +1,16 @@
 package api
 
-import "fmt"
+import (
+	"errors"
+	"fmt"
+)
+
+// ErrCancelTimeout means the router did not answer a /cancel within the time
+// set by WithCancelTimeout. The router has stopped answering the
+// connection, so the client closed it. Commands that were waiting and
+// Listen streams that were running end with an error wrapping it; use
+// errors.Is to check.
+var ErrCancelTimeout = errors.New("routeros: router did not answer /cancel in time")
 
 // DeviceError represents a !trap response from RouterOS.
 // Trap errors occur when a command fails (e.g., bad parameters,

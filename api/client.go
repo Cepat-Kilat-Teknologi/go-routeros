@@ -42,11 +42,13 @@ type ClientOption func(*clientConfig)
 
 // clientConfig holds the configuration for establishing a connection.
 type clientConfig struct {
-	useTLS      bool          // whether to use TLS encryption
-	tlsConfig   *tls.Config   // custom TLS configuration (nil = use defaults)
-	timeout     time.Duration // connection and login timeout
-	reconnect   bool          // dial again when a command finds the connection gone
-	onReconnect func()        // called after each successful reconnect
+	useTLS        bool          // whether to use TLS encryption
+	tlsConfig     *tls.Config   // custom TLS configuration (nil = use defaults)
+	timeout       time.Duration // connection and login timeout
+	reconnect     bool          // dial again when a command finds the connection gone
+	onReconnect   func()        // called after each successful reconnect
+	maxInFlight   int           // most commands waiting for a reply at once; 0 means no limit
+	cancelTimeout time.Duration // how long the router may take to confirm a /cancel; 0 means forever
 }
 
 // Reconnect back-off: after a failed reconnect, calls fail at once with the
@@ -73,6 +75,11 @@ type Client struct {
 	onReconnect func()
 	now         func() time.Time // clock for the back-off; tests replace it
 
+	// inflight holds one token per command waiting for a reply. It is nil
+	// when WithMaxInFlight is not used. It belongs to the Client, not the
+	// session, so the limit stays the same across reconnects.
+	inflight chan struct{}
+
 	mu        sync.Mutex
 	s         *session      // the current connection
 	closed    bool          // Close was called; never reconnect
@@ -93,6 +100,11 @@ type session struct {
 	wsem      chan struct{} // holds one token while a sentence is written; a channel so waiting can be canceled
 	startOnce sync.Once     // starts readLoop on the first command
 
+	// cancelTimeout is how long the router may take to answer a /cancel
+	// before the connection is closed with ErrCancelTimeout. Zero waits
+	// forever. Set once before the session is used.
+	cancelTimeout time.Duration
+
 	mu      sync.Mutex
 	tagSeq  uint64              // last .tag value handed out
 	pending map[string]*request // commands waiting for replies, by .tag
@@ -108,6 +120,22 @@ type request struct {
 	reply *Reply
 	err   error
 	done  chan struct{} // closed when reply or err is set (plain commands)
+
+	// slot is the WithMaxInFlight slot the command holds, or nil. It is
+	// given back by finish, once the router is done with the command, not
+	// when the caller stops waiting.
+	slot     chan struct{}
+	freeSlot sync.Once
+}
+
+// finish gives back the command's WithMaxInFlight slot, if it holds one.
+// It is safe to call more than once.
+func (r *request) finish() {
+	r.freeSlot.Do(func() {
+		if r.slot != nil {
+			<-r.slot
+		}
+	})
 }
 
 // WithTLS enables TLS-encrypted connection on port 8729 (by default).
@@ -161,6 +189,59 @@ func WithReconnect(enabled bool) ClientOption {
 func WithOnReconnect(fn func()) ClientOption {
 	return func(c *clientConfig) {
 		c.onReconnect = fn
+	}
+}
+
+// WithMaxInFlight limits how many commands can wait for a reply on the
+// connection at the same time. Further callers wait for a free slot, or
+// until their context ends. Zero or less means no limit, the default.
+//
+// RouterOS 6 can stop answering a connection that has a few hundred
+// commands queued on it at once, without closing it or reporting an error;
+// under heavy writes it happened with as few as 100. A limit of 50 kept it
+// answering in every test and cost no throughput, because the router, not
+// the number of queued commands, sets the pace. RouterOS 7 copes with more,
+// but a limit still keeps bursts short.
+//
+// The limit covers Run, Print and the other request methods. Listen streams
+// are not counted, because they stay open for a long time and would hold
+// slots that commands need. A command holds its slot until the router is
+// done with it: when the call's context ends first, the slot is given back
+// once the router answers the /cancel, or when the connection closes. So a
+// slow router never has more commands than the limit queued on it. Pair it
+// with WithCancelTimeout, so slots held by a router that stopped answering
+// are freed when the connection is closed. Keep the number of Listen streams
+// modest on RouterOS 6 for the same reason.
+//
+//	client, err := api.Dial("192.168.88.1", "admin", "password",
+//	    api.WithMaxInFlight(50),
+//	)
+func WithMaxInFlight(n int) ClientOption {
+	return func(c *clientConfig) {
+		c.maxInFlight = n
+	}
+}
+
+// WithCancelTimeout sets how long the router may take to answer a /cancel.
+// A /cancel is sent when a command's context ends before its reply arrives,
+// and when a Listen stream is canceled. If the router sends nothing back in
+// time, it has stopped answering the connection: the connection is closed,
+// waiting commands return an error wrapping ErrCancelTimeout, and Listen
+// streams end with it. With WithReconnect, the next call dials again.
+// Zero, the default, waits forever.
+//
+// Without this option a router that stops answering leaves the connection
+// open: every later command waits for its own context to end, and canceled
+// Listen streams never finish. A few seconds is a sensible value; a healthy
+// router answers a /cancel at once.
+//
+//	client, err := api.Dial("192.168.88.1", "admin", "password",
+//	    api.WithCancelTimeout(10*time.Second),
+//	    api.WithReconnect(true),
+//	)
+func WithCancelTimeout(d time.Duration) ClientOption {
+	return func(c *clientConfig) {
+		c.cancelTimeout = d
 	}
 }
 
@@ -247,6 +328,9 @@ func DialContext(ctx context.Context, address, username, password string, opts .
 		return nil, err
 	}
 	c := &Client{s: s, now: time.Now}
+	if cfg.maxInFlight > 0 {
+		c.inflight = make(chan struct{}, cfg.maxInFlight)
+	}
 	if cfg.reconnect {
 		c.redial = func(ctx context.Context) (*session, error) {
 			return dialSession(ctx, cfg, addr, username, password)
@@ -281,6 +365,7 @@ func dialSession(ctx context.Context, cfg *clientConfig, addr, username, passwor
 
 	// Initialize the client with protocol reader and writer.
 	c := newSession(conn)
+	c.cancelTimeout = cfg.cancelTimeout
 
 	// Apply login timeout to prevent hanging if the router doesn't respond.
 	if cfg.timeout > 0 {
@@ -446,15 +531,6 @@ func (s *session) register(req *request) (string, error) {
 	return tag, nil
 }
 
-// nextTag returns a .tag that no command waits on, for a /cancel whose
-// replies are dropped.
-func (s *session) nextTag() string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.tagSeq++
-	return strconv.FormatUint(s.tagSeq, 10)
-}
-
 // unregister forgets the command waiting on tag. Replies that still arrive
 // for it are dropped by readLoop.
 func (s *session) unregister(tag string) {
@@ -579,6 +655,7 @@ func (s *session) readLoop() {
 			} else {
 				req.reply = &Reply{Re: req.re, Done: sen}
 			}
+			req.finish()
 			close(req.done)
 		case replyEmpty:
 			// !empty: RouterOS 7.18+ sends this when no data matches.
@@ -605,6 +682,7 @@ func (s *session) shutdown(readErr error) {
 			continue
 		}
 		req.err = cause
+		req.finish()
 		close(req.done)
 	}
 }
@@ -618,20 +696,35 @@ func (c *Client) execute(ctx context.Context, command string, params map[string]
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("routeros: %w", err)
 	}
+	req := &request{done: make(chan struct{})}
+	if c.inflight != nil {
+		// Wait for a free slot (WithMaxInFlight) before touching the
+		// connection, so a caller that gives up here sends nothing.
+		select {
+		case c.inflight <- struct{}{}:
+			req.slot = c.inflight
+		case <-ctx.Done():
+			return nil, fmt.Errorf("routeros: %w", ctx.Err())
+		}
+	}
 	s, err := c.currentSession(ctx)
 	if err != nil {
+		req.finish()
 		return nil, err
 	}
 	s.start()
 
-	req := &request{done: make(chan struct{})}
 	tag, err := s.register(req)
 	if err != nil {
+		req.finish()
 		return nil, err
 	}
 
 	if err := s.send(ctx, tag, command, params, reqOpts); err != nil {
+		// Nothing reached the router, or send closed the connection;
+		// either way no reply will finish the command.
 		s.unregister(tag)
+		req.finish()
 		return nil, fmt.Errorf("routeros: send: %w", err)
 	}
 
@@ -717,10 +810,53 @@ func (s *session) lost() bool {
 // cancelCommand sends /cancel for tag in the background. The command stays
 // registered so the reader consumes the rest of its replies.
 func (s *session) cancelCommand(tag string) {
-	ct := s.nextTag()
 	go func() {
-		_ = s.send(context.Background(), ct, "/cancel", map[string]string{"tag": tag}, &requestOptions{})
+		_ = s.sendCancel(context.Background(), tag)
 	}()
+}
+
+// sendCancel sends /cancel for the command with the given tag. The /cancel
+// is registered under a tag of its own, so readLoop sees the router's answer
+// to it. Any answer, even a !trap because the command already ended, shows
+// that the router still reads the connection.
+//
+// With cancelTimeout set, a watcher closes the connection with
+// ErrCancelTimeout if no answer arrives in time. The clock starts before
+// the write, so a router that has stopped reading, and leaves the write
+// blocked, is caught as well.
+func (s *session) sendCancel(ctx context.Context, tag string) error {
+	req := &request{done: make(chan struct{})}
+	ct, err := s.register(req)
+	if err != nil {
+		return err
+	}
+	abort := make(chan struct{})
+	if s.cancelTimeout > 0 {
+		go s.watchCancel(ct, req, abort)
+	}
+	if err := s.send(ctx, ct, "/cancel", map[string]string{"tag": tag}, &requestOptions{}); err != nil {
+		// Either nothing was written, or send already closed the
+		// connection; in both cases there is no answer to wait for.
+		s.unregister(ct)
+		close(abort)
+		return err
+	}
+	return nil
+}
+
+// watchCancel closes the connection with ErrCancelTimeout unless the router
+// answers the /cancel registered under ct within cancelTimeout. abort is
+// closed when the /cancel could not be sent.
+func (s *session) watchCancel(ct string, req *request, abort <-chan struct{}) {
+	t := time.NewTimer(s.cancelTimeout)
+	defer t.Stop()
+	select {
+	case <-req.done:
+	case <-abort:
+	case <-t.C:
+		s.unregister(ct)
+		s.fail(ErrCancelTimeout)
+	}
 }
 
 // watchContext calls interrupt when ctx is canceled, to unblock I/O. The

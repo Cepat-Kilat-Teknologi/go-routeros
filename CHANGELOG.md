@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `api.WithMaxInFlight`: limits how many commands wait on the router at once; other callers queue in the client. A command keeps its slot until the router is done with it. `Listen` streams are not counted. No limit by default.
+- `api.WithCancelTimeout` and `api.ErrCancelTimeout`: if the router does not answer a `/cancel` in time, the connection is closed, waiting commands and `Listen` streams end with `ErrCancelTimeout`, and with `WithReconnect` the next call dials again. Off by default.
+- `example/api/reconnect` uses both options.
+
 ## [0.6.0] - 2026-12-17
 
 ### Added
