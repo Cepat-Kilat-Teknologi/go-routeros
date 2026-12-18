@@ -1,24 +1,3 @@
-// Package api provides a client for the MikroTik RouterOS API Protocol.
-//
-// The API Protocol is a binary TCP-based protocol supported by all RouterOS
-// versions (v6 and v7). It communicates over port 8728 (plain TCP) or
-// port 8729 (TLS-encrypted).
-//
-// This package handles authentication automatically, supporting both the
-// modern plaintext login (RouterOS 6.43+) and the legacy MD5 challenge-response
-// login (RouterOS < 6.43).
-//
-// Usage:
-//
-//	client, err := api.Dial("192.168.88.1", "admin", "password")
-//	if err != nil {
-//	    log.Fatal(err)
-//	}
-//	defer client.Close()
-//
-//	reply, err := client.Print(ctx, "/ip/address",
-//	    api.WithProplist("address", "interface"),
-//	)
 package api
 
 import (

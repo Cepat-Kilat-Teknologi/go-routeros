@@ -52,7 +52,8 @@ The differences that change behavior:
 - **Concurrency.** Every command gets its own `.tag`, and the tag is
   registered before the command is written, so a fast reply always finds its
   caller. Commands and `Listen` streams from different goroutines share one
-  connection without an async mode to turn on.
+  connection without an async mode to turn on. For many goroutines, see
+  [Many goroutines on one connection](API_PROTOCOL.md#many-goroutines-on-one-connection).
 - **Cancellation.** Canceling a command's context sends `/cancel` for that
   tag only. Other commands on the same connection keep running.
 - **Errors.** Use `errors.As` with `*api.DeviceError` for a failed command
@@ -98,3 +99,4 @@ What else changed:
 - TLS support for both API Protocol and REST API
 - Context support for cancellation and timeouts
 - `api.WithReconnect` to keep one client across router reboots and dropped links
+- `api.WithMaxInFlight` and `api.WithCancelTimeout` to run thousands of goroutines on one client without flooding the router
