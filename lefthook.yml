@@ -1,6 +1,7 @@
 # lefthook — git hooks manager
-# Install: go install github.com/evilmartians/lefthook@latest && lefthook install
+# Install: go install github.com/evilmartians/lefthook/v2@latest && lefthook install
 # Or:      brew install lefthook && lefthook install
+# The secrets hook needs gitleaks: brew install gitleaks
 
 pre-commit:
   parallel: true
@@ -12,10 +13,7 @@ pre-commit:
       glob: "*.go"
       run: go vet ./...
     secrets:
-      run: |
-        grep -rnE '(password|secret|apikey|api_key|token)\s*[:=]\s*["'"'"'][^"'"'"']{6,}' \
-          --include='*.go' {staged_files} \
-          && { echo "Possible secret detected"; exit 1; } || true
+      run: gitleaks git --pre-commit --staged --redact --no-banner --config .gitleaks.toml .
 
 pre-push:
   commands:

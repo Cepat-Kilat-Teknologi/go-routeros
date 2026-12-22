@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- The minimum Go version is now 1.26.12, which fixes standard library vulnerabilities reachable from this module.
+- A release is published only after build, vet, race tests and govulncheck pass, and only the release job can write to the repository.
+- The pre-commit hook scans staged changes with gitleaks, which replaces a `grep` pattern that covered only Go files and missed `:=`.
+
+### Changed
+
+- CI requires 90% test coverage in every package outside `example/`, not only in the total.
+
 ## [0.7.0] - 2026-12-18
 
 ### Added
