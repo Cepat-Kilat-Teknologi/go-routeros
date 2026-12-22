@@ -12,6 +12,12 @@ import (
 // errors.Is to check.
 var ErrCancelTimeout = errors.New("routeros: router did not answer /cancel in time")
 
+// ErrListenOverflow means a Listen stream had more unreceived replies than
+// WithListenBuffer allows. The client canceled the stream and discarded the
+// replies that did not fit, so the caller has missed changes; use errors.Is to
+// check, then read the current state again and call Listen.
+var ErrListenOverflow = errors.New("routeros: listen queue is full")
+
 // DeviceError represents a !trap response from RouterOS.
 // Trap errors occur when a command fails (e.g., bad parameters,
 // missing record, invalid command). The connection remains open.

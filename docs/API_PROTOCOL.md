@@ -87,6 +87,7 @@ client, err := api.Dial("192.168.88.1:9000", "admin", "password")
 | `WithReconnect(bool)` | Dial and log in again on the next command after the connection is lost (see [Reconnecting](#reconnecting)) | `false` |
 | `WithOnReconnect(func())` | Called in its own goroutine after each successful reconnect | `nil` |
 | `WithMaxInFlight(int)` | Most commands waiting on the router at once; other callers queue in the client (see [Many goroutines on one connection](#many-goroutines-on-one-connection)) | No limit |
+| `WithListenBuffer(int)` | Replies each `Listen` stream queues for a slow receiver; zero or less means no limit (see [Listen](#listen-queue-limit)) | `10000` |
 | `WithCancelTimeout(time.Duration)` | Close the connection with `ErrCancelTimeout` if the router does not answer a `/cancel` in time | Wait forever |
 
 **Default ports:**
@@ -118,9 +119,12 @@ Canceling does not undo a command. An `add`, `set` or `remove` that the router
 has already started usually still completes, so check the router's state
 before retrying one.
 
-If the context ends halfway through writing a command, the partly written
-sentence would corrupt the stream, so the connection is closed instead. Every
-later call then returns an error wrapping the cause.
+A command whose context has already ended is not sent. If the context ends
+while the command is being written, the write gets one more second, because a
+partly written sentence would corrupt the stream. If it still has not
+finished, the connection is closed and every later call returns an error
+wrapping the cause. If the reply has arrived by the time the context is seen
+to have ended, the call returns the reply.
 
 ### Concurrent use
 
@@ -155,8 +159,8 @@ The client itself has no limit on how many commands share a connection, but
 routers do. In our tests, RouterOS 6 sometimes stopped answering a
 connection once a few hundred commands were queued on it at the same time
 (600 and 800 sometimes stalled; with 200, and with 100 under heavy writes,
-it happened now and then). It did not close the connection or send an
-error: it simply went quiet. RouterOS 7 handled 2000 at once and closed the
+it happened now and then). It stopped sending replies but left the
+connection open and reported no error. RouterOS 7 handled 2000 at once and closed the
 connection at 3000 and above. The same happened with a bare connection that
 does not use this client, so it is router behavior.
 
@@ -261,7 +265,7 @@ Queries are evaluated on a stack: each `?` word pushes a result, and `?#` operat
 ```go
 // Simple equals filter
 reply, err := client.Print(ctx, "/interface",
-    api.WithQuery("?=type=ether"),
+    api.WithQuery("?type=ether"),
 )
 
 // OR logic: type=ether OR type=vlan
@@ -297,8 +301,10 @@ reply, err := client.Print(ctx, "/interface",
 
 | Syntax | Description |
 |---|---|
-| `?=key=value` | Push true if property equals value |
-| `?key=value` | Same as above (shorthand) |
+| `?name` | Push true if the item has the property |
+| `?-name` | Push true if the item does not have the property |
+| `?name=x` | Push true if property equals `x` |
+| `?=name=x` | Same as `?name=x` |
 | `?>key=value` | Push true if property > value |
 | `?<key=value` | Push true if property < value |
 | `?#\|` | Pop two, push OR result |
@@ -394,7 +400,7 @@ sends for a canceled command is not reported as an error.
 | Method | Description |
 |---|---|
 | `Chan()` | `!re` sentences; closed when the command ends |
-| `Cancel(ctx)` | Send `/cancel` for this command (no-op if already ended or canceled) |
+| `Cancel(ctx)` | Send `/cancel` for this command and discard replies not yet in `Chan`'s buffer. Sends nothing if already ended or canceled |
 | `Err()` | After `Chan` is closed: `nil`, `*DeviceError`, `*FatalError` or the connection error |
 | `Done()` | After `Chan` is closed: the final `!done` sentence, or `nil` |
 
@@ -404,12 +410,22 @@ Notes:
   Listen runs.
 - Replies you have not received yet are queued in memory, so a slow receiver
   does not hold up other commands. Keep receiving from `Chan` until it is
-  closed; after a cancel, unread sentences are dropped.
+  closed; after a cancel, queued sentences are dropped.
+- <a id="listen-queue-limit"></a>The queue holds 10000 replies
+  (`WithListenBuffer`), on top of the 16 in `Chan`. When it is full and another
+  reply arrives, the client cancels the stream and discards that reply and
+  later ones. `Chan` still delivers what was queued, then closes, and
+  `errors.Is(l.Err(), api.ErrListenOverflow)` is true. Read the current state
+  again before you call `Listen`, because changes were missed.
 - A removed item arrives as a sentence with only `.id` and `.dead`. With
   `WithProplist`, list both or the removal arrives as an empty sentence.
 - `Listen` returns once the command is written, not once the router has started
   it. Changes made right after it returns can be missed.
-- If `/cancel` cannot be written, the connection is closed.
+- `Cancel` sends `/cancel` even if `ctx` has already ended. It can take up to
+  six seconds: a five second bound, then one second of grace for a write that
+  has started. If the write fails or does not finish, the connection is closed.
+  The five seconds include waiting for other commands to finish writing, so a
+  long write by another command can make `Cancel` close the shared connection.
 - If the router never answers the `/cancel`, the stream waits for it, unless
   the client has `WithCancelTimeout`: then the connection is closed after that
   time and `Err` wraps `api.ErrCancelTimeout`.
@@ -447,6 +463,9 @@ Trap categories:
 | 5 | API-related failure |
 | 6 | TTY-related failure |
 | 7 | Value from `:return` |
+
+**`api.ErrListenOverflow`**: a `Listen` stream filled its queue and the client
+canceled it (see [Listen](#listen-queue-limit)). The connection stays open.
 
 **`api.ErrCancelTimeout`**: the router did not answer a `/cancel` within the
 time set by `WithCancelTimeout`, so the client closed the connection. Check it

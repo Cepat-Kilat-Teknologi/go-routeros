@@ -22,7 +22,7 @@ go-routeros/
 │   ├── listen.go         Listen and ListenReply (streaming commands)
 │   ├── options.go        WithProplist, WithQuery
 │   ├── reply.go          Reply
-│   ├── errors.go         DeviceError (!trap), FatalError (!fatal), ErrCancelTimeout
+│   ├── errors.go         DeviceError (!trap), FatalError (!fatal), ErrCancelTimeout, ErrListenOverflow
 │   ├── constant.go       Reply words, default ports
 │   ├── doc.go            Package documentation
 │   └── proto/            Wire format
@@ -109,17 +109,26 @@ Listen      ─┘                       └─> pending["3"] ─> ListenReply q
 
 When a caller's context ends while it waits, `execute` returns at once and
 `cancelCommand` sends `/cancel =tag=...` in the background. The entry stays in
-`pending` so `readLoop` can consume the remaining replies. If a context ends
-halfway through writing a sentence, the stream would be corrupt, so the
-connection is closed instead.
+`pending` so `readLoop` can consume the remaining replies. If the reply is
+already there when the context ends, `execute` returns the reply.
+
+A sentence that is only partly written corrupts the stream. `send` therefore
+writes nothing if the context has already ended, and a write that is running
+when the context ends gets one more second. If it still has not finished, the
+connection is closed.
 
 ### Listen
 
 `Listen` registers a `ListenReply` instead of a plain request. `readLoop`
 appends `!re` sentences to its queue, and a `forward` goroutine moves them to
 the channel returned by `Chan()`. A slow receiver therefore never blocks
-`readLoop`. `Cancel` sends `/cancel`; the `interrupted` trap that follows is
-not reported as an error.
+`readLoop`. The queue is limited by `WithListenBuffer` (default 10000). A
+`!re` that finds it full marks the stream `overflowed`, is discarded, and starts
+a goroutine that writes `/cancel`; `Err` then matches `ErrListenOverflow`.
+`Cancel` drops the replies nobody has received and, if the command
+is still running, sends `/cancel`. The write does not stop when the caller's
+context does; it has its own five second limit. The `interrupted` trap that
+follows is not reported as an error.
 
 ### Failure
 

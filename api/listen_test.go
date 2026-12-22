@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"strconv"
 	"testing"
 	"time"
 
@@ -337,18 +338,223 @@ func TestListen_CancelWriteInterrupted(t *testing.T) {
 		// Stop reading, so writing /cancel blocks on net.Pipe.
 	}()
 
+	client.s.cancelWrite, client.s.writeGrace = 50*time.Millisecond, 50*time.Millisecond
 	l, err := client.Listen(context.Background(), "/log/listen", nil)
 	require.NoError(t, err)
 
-	ctx, cancel := context.WithCancel(context.Background())
-	time.AfterFunc(50*time.Millisecond, cancel)
-
-	err = l.Cancel(ctx)
+	err = l.Cancel(context.Background())
 	require.Error(t, err)
-	assert.ErrorIs(t, err, context.Canceled)
+	assert.ErrorIs(t, err, context.DeadlineExceeded)
 	assert.Contains(t, err.Error(), "listen cancel")
 
 	// The connection was closed, so the reader ends with a read error.
 	collect(t, l)
 	require.Error(t, l.Err())
+}
+
+// overflowReplies is more than a stream with a queue of limit can hold: the
+// channel, the sentence being delivered and the queue.
+func overflowReplies(limit int) int { return listenBuffer + 1 + limit + 5 }
+
+// writeReplies sends n !re sentences numbered from 1.
+func writeReplies(srv *mockServer, tag string, n int) {
+	for i := 1; i <= n; i++ {
+		_ = srv.writeSentence("!re", "=.id="+strconv.Itoa(i), ".tag="+tag)
+	}
+}
+
+func TestListen_OverflowCancelsStream(t *testing.T) {
+	srv, client := loggedInClient(t)
+	client.listenLimit = 4
+	total := overflowReplies(4)
+	canceled := make(chan struct{})
+
+	go func() {
+		cmd, _ := srv.readSentence()
+		writeReplies(srv, cmd.Tag, total)
+		cancel, _ := srv.readSentence()
+		assert.Equal(t, "/cancel", cancel.Word)
+		assert.Equal(t, cmd.Tag, cancel.Map["tag"])
+		close(canceled)
+
+		prn, _ := srv.readSentence()
+		_ = srv.writeSentence("!done", ".tag="+prn.Tag)
+		_ = srv.writeSentence("!trap", "=category=2", "=message=interrupted", ".tag="+cmd.Tag)
+		_ = srv.writeSentence("!done", ".tag="+cmd.Tag)
+		_ = srv.writeSentence("!done", ".tag="+cancel.Tag)
+	}()
+
+	l, err := client.Listen(context.Background(), "/log/listen", nil)
+	require.NoError(t, err)
+	select {
+	case <-canceled:
+	case <-time.After(3 * time.Second):
+		t.Fatal("/cancel was not sent")
+	}
+
+	ctx, stop := context.WithTimeout(context.Background(), 3*time.Second)
+	defer stop()
+	_, err = client.Run(ctx, "/system/identity/print", nil)
+	require.NoError(t, err, "a stalled stream does not hold up other commands")
+
+	ids := collect(t, l)
+	require.GreaterOrEqual(t, len(ids), 4, "queued replies are delivered")
+	require.Less(t, len(ids), total)
+	for i, id := range ids {
+		require.Equal(t, strconv.Itoa(i+1), id, "no gap before the overflow")
+	}
+	assert.ErrorIs(t, l.Err(), ErrListenOverflow)
+}
+
+// TestListen_OverflowKeepsLaterError checks that an error after the overflow
+// does not hide it.
+func TestListen_OverflowKeepsLaterError(t *testing.T) {
+	srv, client := loggedInClient(t)
+	client.listenLimit = 1
+
+	go func() {
+		cmd, _ := srv.readSentence()
+		writeReplies(srv, cmd.Tag, overflowReplies(1))
+		_, _ = srv.readSentence()
+		_ = srv.writeSentence("!trap", "=category=4", "=message=failure", ".tag="+cmd.Tag)
+		_ = srv.writeSentence("!done", ".tag="+cmd.Tag)
+	}()
+
+	l, err := client.Listen(context.Background(), "/log/listen", nil)
+	require.NoError(t, err)
+	require.Eventually(t, func() bool { return pendingListens(client) == 0 }, 2*time.Second, time.Millisecond)
+	collect(t, l)
+
+	var devErr *DeviceError
+	assert.ErrorIs(t, l.Err(), ErrListenOverflow)
+	assert.ErrorAs(t, l.Err(), &devErr)
+}
+
+func TestListen_OverflowCancelWriteFails(t *testing.T) {
+	srv, client := loggedInClient(t)
+	client.listenLimit = 1
+	client.s.cancelWrite, client.s.writeGrace = 50*time.Millisecond, 50*time.Millisecond
+
+	go func() {
+		cmd, _ := srv.readSentence()
+		// Stop reading after this, so writing /cancel blocks on net.Pipe.
+		writeReplies(srv, cmd.Tag, overflowReplies(1))
+	}()
+
+	l, err := client.Listen(context.Background(), "/log/listen", nil)
+	require.NoError(t, err)
+	require.Eventually(t, client.s.lost, 2*time.Second, time.Millisecond)
+	collect(t, l)
+
+	assert.ErrorIs(t, l.Err(), ErrListenOverflow)
+	assert.ErrorIs(t, l.Err(), context.DeadlineExceeded)
+}
+
+// TestListen_OverflowWaitsForStalledWriter checks that waiting for another
+// command's write, however long, does not cost the connection.
+func TestListen_OverflowWaitsForStalledWriter(t *testing.T) {
+	srv, client := loggedInClient(t)
+	client.listenLimit = 1
+	client.s.cancelWrite, client.s.writeGrace = 50*time.Millisecond, 50*time.Millisecond
+	client.s.cancelTimeout = 50 * time.Millisecond
+	stalled, resume := make(chan struct{}), make(chan struct{})
+
+	go func() {
+		cmd, _ := srv.readSentence()
+		<-stalled // not reading, so the next command's write blocks
+		writeReplies(srv, cmd.Tag, overflowReplies(1))
+		<-resume
+		for range 3 { // the stalled command, /cancel and the last command
+			sen, _ := srv.readSentence()
+			_ = srv.writeSentence("!done", ".tag="+sen.Tag)
+			if sen.Word == "/cancel" {
+				_ = srv.writeSentence("!done", ".tag="+cmd.Tag)
+			}
+		}
+	}()
+
+	l, err := client.Listen(context.Background(), "/log/listen", nil)
+	require.NoError(t, err)
+
+	ctx, stop := context.WithTimeout(context.Background(), 3*time.Second)
+	defer stop()
+	other := make(chan error, 1)
+	go func() {
+		_, err := client.Run(ctx, "/system/identity/print", nil)
+		other <- err
+	}()
+	require.Eventually(t, func() bool { return len(client.s.wsem) == 1 }, 2*time.Second, time.Millisecond)
+	close(stalled)
+	require.Never(t, client.s.lost, 300*time.Millisecond, 5*time.Millisecond)
+	close(resume)
+
+	require.NoError(t, <-other)
+	collect(t, l)
+	assert.ErrorIs(t, l.Err(), ErrListenOverflow)
+	_, err = client.Run(ctx, "/system/resource/print", nil)
+	require.NoError(t, err)
+}
+
+func TestListen_NoOverflowAfterCancel(t *testing.T) {
+	srv, client := loggedInClient(t)
+	client.listenLimit = 1
+
+	go func() {
+		cmd, _ := srv.readSentence()
+		cancel, _ := srv.readSentence()
+		writeReplies(srv, cmd.Tag, overflowReplies(1))
+		_ = srv.writeSentence("!done", ".tag="+cmd.Tag)
+		_ = srv.writeSentence("!done", ".tag="+cancel.Tag)
+	}()
+
+	l, err := client.Listen(context.Background(), "/log/listen", nil)
+	require.NoError(t, err)
+	require.NoError(t, l.Cancel(context.Background()))
+	collect(t, l)
+	require.NoError(t, l.Err())
+}
+
+func TestListen_NoLimit(t *testing.T) {
+	for _, n := range []int{0, -1} {
+		srv, client := loggedInClient(t)
+		cfg := &clientConfig{listenLimit: defaultListenLimit}
+		WithListenBuffer(n)(cfg)
+		client.listenLimit = cfg.listenLimit
+
+		go func() {
+			cmd, _ := srv.readSentence()
+			writeReplies(srv, cmd.Tag, 100)
+			_ = srv.writeSentence("!done", ".tag="+cmd.Tag)
+		}()
+
+		l, err := client.Listen(context.Background(), "/log/listen", nil)
+		require.NoError(t, err)
+		require.Eventually(t, func() bool { return pendingListens(client) == 0 }, 2*time.Second, time.Millisecond)
+		assert.Len(t, collect(t, l), 100)
+		require.NoError(t, l.Err())
+	}
+}
+
+// pendingListens counts the Listen commands still waiting for !done.
+func pendingListens(c *Client) int {
+	c.s.mu.Lock()
+	defer c.s.mu.Unlock()
+	n := 0
+	for _, req := range c.s.pending {
+		if req.listen != nil {
+			n++
+		}
+	}
+	return n
+}
+
+// TestListen_OverflowOnLostSession covers a connection that closes before the
+// overflow /cancel is written.
+func TestListen_OverflowOnLostSession(t *testing.T) {
+	_, client := loggedInClient(t)
+	require.NoError(t, client.Close())
+	require.Eventually(t, client.s.lost, 2*time.Second, time.Millisecond)
+
+	client.s.sendCancelWhenFree("1")
+	assert.Equal(t, 0, pendingCount(client))
 }
