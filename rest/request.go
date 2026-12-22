@@ -8,8 +8,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
+	"sync"
+	"time"
 )
 
 // requestConfig stores the configuration for a single HTTP request.
@@ -20,13 +23,6 @@ type requestConfig struct {
 	Payload  []byte // request body as JSON bytes
 	Username string // basic auth username
 	Password string // basic auth password
-}
-
-// isValidURL checks whether the given string is a valid HTTP or HTTPS URL.
-// Returns false for empty strings, non-HTTP schemes, or unparseable URLs.
-func isValidURL(urlStr string) bool {
-	parsedURL, err := url.Parse(urlStr)
-	return err == nil && (parsedURL.Scheme == "http" || parsedURL.Scheme == "https")
 }
 
 // isValidHTTPMethod checks whether the given string is a supported HTTP method.
@@ -40,9 +36,6 @@ func isValidHTTPMethod(method string) bool {
 // parseURL parses a raw URL string into a *url.URL.
 // Returns an error if the URL is invalid or contains control characters.
 func parseURL(rawURL string) (*url.URL, error) {
-	if rawURL == "invalid_url" {
-		return nil, errors.New("invalid URL")
-	}
 	parsedURL, err := url.Parse(rawURL)
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse URL: %w", err)
@@ -59,44 +52,95 @@ func createRequestBody(payload []byte) io.Reader {
 	return nil
 }
 
-// closeResponseBody closes the response body, discarding any error.
-// Used in defer statements to ensure the body is always closed.
+// closeResponseBody drains and closes the response body, discarding any error.
+// Draining lets the transport reuse the connection; a body with more than
+// maxDrain bytes left costs more to read than a new connection.
 func closeResponseBody(body io.ReadCloser) {
+	_, _ = io.CopyN(io.Discard, body, maxDrain)
 	_ = body.Close()
 }
 
-// validateRequestConfig checks that the URL and HTTP method are valid.
-// Returns a descriptive error if either is invalid.
-func validateRequestConfig(config requestConfig) error {
-	if !isValidURL(config.URL) {
-		return fmt.Errorf("makeRequest: invalid URL: %s", config.URL)
+// sharedTransports builds one transport per certificate verification mode, on
+// first use. Sharing them lets short-lived clients reuse connections.
+var sharedTransports = map[bool]func() *http.Transport{
+	false: sync.OnceValue(func() *http.Transport { return newTransport(false) }),
+	true:  sync.OnceValue(func() *http.Transport { return newTransport(true) }),
+}
+
+// newTransport returns a copy of http.DefaultTransport with the given
+// InsecureSkipVerify setting (for self-signed certificates). If
+// DefaultTransport was replaced by another type, it starts from the same dial
+// and idle timeouts as the standard one.
+func newTransport(insecureSkipVerify bool) *http.Transport {
+	var transport *http.Transport
+	if base, ok := http.DefaultTransport.(*http.Transport); ok {
+		transport = base.Clone()
+	} else {
+		transport = &http.Transport{
+			Proxy:                 http.ProxyFromEnvironment,
+			DialContext:           (&net.Dialer{Timeout: dialTimeout, KeepAlive: dialTimeout}).DialContext,
+			ForceAttemptHTTP2:     true,
+			MaxIdleConns:          maxIdleConns,
+			IdleConnTimeout:       idleConnTimeout,
+			TLSHandshakeTimeout:   tlsHandshakeTimeout,
+			ExpectContinueTimeout: time.Second,
+		}
 	}
-	if !isValidHTTPMethod(config.Method) {
-		return fmt.Errorf("makeRequest: invalid HTTP method: %s", config.Method)
+	if transport.TLSClientConfig == nil {
+		transport.TLSClientConfig = &tls.Config{}
+	}
+	transport.TLSClientConfig.InsecureSkipVerify = insecureSkipVerify
+	transport.Proxy = httpsOnly(transport.Proxy)
+	return transport
+}
+
+// httpsOnly limits proxy to https requests. A plain HTTP request through a
+// proxy would hand it the password; an https request is tunneled.
+func httpsOnly(proxy func(*http.Request) (*url.URL, error)) func(*http.Request) (*url.URL, error) {
+	if proxy == nil {
+		return nil
+	}
+	return func(request *http.Request) (*url.URL, error) {
+		if request.URL.Scheme != httpsProtocol {
+			return nil, nil
+		}
+		return proxy(request)
+	}
+}
+
+// createHTTPClient creates the client's http.Client, which uses a shared
+// transport and refuses redirects from https to http.
+func createHTTPClient(insecureSkipVerify bool, timeout time.Duration) *http.Client {
+	return &http.Client{
+		Transport:     sharedTransports[insecureSkipVerify](),
+		Timeout:       timeout,
+		CheckRedirect: checkRedirect,
+	}
+}
+
+// checkRedirect stops a redirect from https to http, which would send the
+// credentials and the request body unencrypted.
+func checkRedirect(request *http.Request, via []*http.Request) error {
+	if via[len(via)-1].URL.Scheme == httpsProtocol && request.URL.Scheme != httpsProtocol {
+		return errors.New("rest: refusing redirect from https to http")
+	}
+	if len(via) >= maxRedirects {
+		return fmt.Errorf("rest: stopped after %d redirects", maxRedirects)
 	}
 	return nil
 }
 
-// createHTTPClient creates an HTTP client with optional TLS configuration.
-// When connecting over HTTPS, the client is configured with the specified
-// InsecureSkipVerify setting (for self-signed certificates).
-func createHTTPClient(protocol string, insecureSkipVerify bool) *http.Client {
-	client := &http.Client{}
-	if protocol == httpsProtocol {
-		client.Transport = &http.Transport{
-			TLSClientConfig: &tls.Config{
-				InsecureSkipVerify: insecureSkipVerify,
-			},
-		}
-	}
-	return client
-}
-
 // decodeJSONBody reads and decodes a JSON response body into an interface{}.
-// The result can be a map (single object) or slice (array of objects).
+// The result can be a map (single object) or slice (array of objects), or nil
+// for an empty body. The whole body is read first, so the size limit also
+// covers bytes after the JSON value.
 func decodeJSONBody(body io.ReadCloser) (interface{}, error) {
+	data, err := io.ReadAll(body)
+	if err != nil || len(data) == 0 {
+		return nil, err
+	}
 	var responseData interface{}
-	if err := json.NewDecoder(body).Decode(&responseData); err != nil {
+	if err := json.NewDecoder(bytes.NewReader(data)).Decode(&responseData); err != nil {
 		return nil, err
 	}
 	return responseData, nil

@@ -8,28 +8,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-func TestIsValidURL(t *testing.T) {
-	tests := []struct {
-		name     string
-		url      string
-		expected bool
-	}{
-		{"Valid HTTP URL", "http://example.com", true},
-		{"Valid HTTPS URL", "https://example.com", true},
-		{"Invalid URL", "invalid_url", false},
-		{"Empty URL", "", false},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.expected, isValidURL(tt.url))
-		})
-	}
-}
 
 func TestIsValidHTTPMethod(t *testing.T) {
 	tests := []struct {
@@ -59,7 +42,7 @@ func TestParseURL(t *testing.T) {
 		wantErr bool
 	}{
 		{"Valid URL", "https://example.com/path", false},
-		{"Invalid URL", "invalid_url", true},
+		{"Unclosed IPv6 bracket", "http://[", true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -81,43 +64,38 @@ func TestCreateRequestBody(t *testing.T) {
 	assert.Nil(t, emptyBody)
 }
 
-func TestValidateRequestConfig(t *testing.T) {
-	tests := []struct {
-		name      string
-		config    requestConfig
-		expectErr bool
-	}{
-		{"Valid", requestConfig{URL: "https://example.com", Method: "GET"}, false},
-		{"Invalid URL", requestConfig{URL: "invalid_url", Method: "GET"}, true},
-		{"Invalid Method", requestConfig{URL: "https://example.com", Method: "INVALID"}, true},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			err := validateRequestConfig(tt.config)
-			if tt.expectErr {
-				assert.Error(t, err)
-			} else {
-				assert.NoError(t, err)
-			}
-		})
+func TestCreateHTTPClient(t *testing.T) {
+	for _, insecure := range []bool{false, true} {
+		client := createHTTPClient(insecure, 15*time.Second)
+		transport := client.Transport.(*http.Transport)
+		assert.Equal(t, insecure, transport.TLSClientConfig.InsecureSkipVerify)
+		assert.NotNil(t, transport.Proxy)
+		assert.NotSame(t, http.DefaultTransport, client.Transport)
+		assert.Equal(t, 15*time.Second, client.Timeout)
+		assert.NotNil(t, client.CheckRedirect)
+
+		assert.Same(t, transport, createHTTPClient(insecure, 0).Transport)
+		assert.NotSame(t, transport, createHTTPClient(!insecure, 0).Transport)
 	}
 }
 
-func TestCreateHTTPClient_HTTPS_Secure(t *testing.T) {
-	client := createHTTPClient(httpsProtocol, false)
-	transport := client.Transport.(*http.Transport)
-	assert.False(t, transport.TLSClientConfig.InsecureSkipVerify)
-}
+type roundTripperFunc func(*http.Request) (*http.Response, error)
 
-func TestCreateHTTPClient_HTTPS_Insecure(t *testing.T) {
-	client := createHTTPClient(httpsProtocol, true)
-	transport := client.Transport.(*http.Transport)
+func (f roundTripperFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestNewTransport_ReplacedDefaultTransport(t *testing.T) {
+	original := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = original })
+	http.DefaultTransport = roundTripperFunc(original.RoundTrip)
+
+	transport := newTransport(true)
 	assert.True(t, transport.TLSClientConfig.InsecureSkipVerify)
-}
-
-func TestCreateHTTPClient_HTTP(t *testing.T) {
-	client := createHTTPClient(httpProtocol, false)
-	assert.Nil(t, client.Transport)
+	assert.NotNil(t, transport.Proxy)
+	assert.NotNil(t, transport.DialContext)
+	assert.Equal(t, 90*time.Second, transport.IdleConnTimeout)
+	assert.Equal(t, 10*time.Second, transport.TLSHandshakeTimeout)
+	assert.Equal(t, 100, transport.MaxIdleConns)
+	assert.True(t, transport.ForceAttemptHTTP2)
 }
 
 // mockErrorReadCloser is a response body whose Read and Close both fail.
@@ -192,7 +170,7 @@ func TestNewHTTPRequest_InvalidMethod(t *testing.T) {
 }
 
 func TestCreateRequest_ParseURLError(t *testing.T) {
-	_, err := createRequest(context.Background(), "GET", "invalid_url", nil, "admin", "pass")
+	_, err := createRequest(context.Background(), "GET", "http://[", nil, "admin", "pass")
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "createRequest: error parsing URL")
 }

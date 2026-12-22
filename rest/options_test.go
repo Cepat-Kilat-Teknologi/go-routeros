@@ -94,3 +94,19 @@ func TestMergePayloadWithOptions_NoOptions(t *testing.T) {
 	assert.NoError(t, err)
 	assert.Equal(t, existing, result)
 }
+
+func TestMergePayloadWithOptions_NullPayload(t *testing.T) {
+	result, err := mergePayloadWithOptions([]byte("null"), &requestOptions{proplist: []string{"name"}})
+	assert.NoError(t, err)
+	assert.JSONEq(t, `{".proplist":["name"]}`, string(result))
+}
+
+func TestMergePayloadWithOptions_LargeInteger(t *testing.T) {
+	result, err := mergePayloadWithOptions(
+		[]byte(`{"bytes":9007199254740993,"nested":{"n":18446744073709551615}}`),
+		&requestOptions{query: []string{"type=ether"}},
+	)
+	assert.NoError(t, err)
+	assert.Contains(t, string(result), "9007199254740993")
+	assert.Contains(t, string(result), "18446744073709551615")
+}

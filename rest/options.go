@@ -9,7 +9,9 @@ import (
 
 // RequestOption configures a single REST API request.
 // Pass one or more RequestOption values to Print, Add, Set, Remove, or Run
-// to customize the request behavior.
+// to customize the request behavior. A method returns an error for an option it
+// cannot apply: Print takes WithProplist and WithFilter, Run takes WithProplist
+// and WithQuery, and Add, Set and Remove take none.
 type RequestOption func(*requestOptions)
 
 // requestOptions holds the accumulated options for a single request.
@@ -79,6 +81,24 @@ func collectRequestOptions(opts ...RequestOption) *requestOptions {
 	return o
 }
 
+// checkOptions returns an error for an option that method would not apply:
+// GET takes proplist and filter, POST takes proplist and query, and the other
+// methods take none.
+func checkOptions(method string, opts *requestOptions) error {
+	var unsupported string
+	switch {
+	case len(opts.query) > 0 && method != MethodPost:
+		unsupported = "WithQuery"
+	case len(opts.filter) > 0 && method != MethodGet:
+		unsupported = "WithFilter"
+	case len(opts.proplist) > 0 && method != MethodGet && method != MethodPost:
+		unsupported = "WithProplist"
+	default:
+		return nil
+	}
+	return fmt.Errorf("rest: %s is not supported for %s requests", unsupported, method)
+}
+
 // buildURLQuery builds URL query parameters from requestOptions.
 // Used for GET requests to encode proplist and filter values.
 // Returns url.Values ready for encoding into a query string.
@@ -107,15 +127,17 @@ func mergePayloadWithOptions(payload []byte, opts *requestOptions) ([]byte, erro
 		return payload, nil
 	}
 
-	var data map[string]interface{}
-
-	// Parse existing payload or create a new map.
+	// Values stay as raw JSON so that large integers keep their value.
+	var fields map[string]json.RawMessage
 	if len(payload) > 0 {
-		if err := json.Unmarshal(payload, &data); err != nil {
+		if err := json.Unmarshal(payload, &fields); err != nil {
 			return nil, fmt.Errorf("failed to parse existing payload: %w", err)
 		}
-	} else {
-		data = make(map[string]interface{})
+	}
+	// A nil or "null" payload leaves fields nil.
+	data := make(map[string]interface{}, len(fields))
+	for k, v := range fields {
+		data[k] = v
 	}
 
 	// Merge proplist and query into the payload.

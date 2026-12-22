@@ -48,22 +48,33 @@ Each method maps to one HTTP request on `{scheme}://{host}/rest/{command}`:
 | Method | HTTP | Options go to |
 |---|---|---|
 | `Print`, `Auth` | GET | URL query (`.proplist`, filters) |
-| `Remove` | DELETE | URL query |
+| `Remove` | DELETE | none accepted |
 | `Run` | POST | JSON body (`.proplist`, `.query`) |
-| `Add` | PUT | not applied; payload sent as is |
-| `Set` | PATCH | not applied; payload sent as is |
+| `Add` | PUT | none accepted; payload sent as is |
+| `Set` | PATCH | none accepted; payload sent as is |
 
-- The scheme comes from the host string: `https://` means HTTPS, anything else
-  means HTTP.
+An option a method cannot apply is an error, as is a command containing `?`,
+`#`, an invalid percent escape or a `..` segment (also encoded). Both are
+returned before any request is sent. `escapeCommand` (`path.go`) escapes the
+rest of the command and sends `*` literally, as do query values.
+
+- The scheme comes from the host string: `https://` (in any case) means HTTPS,
+  anything else means HTTP.
 - A TLS handshake error is returned to the caller. Only with
   `WithHTTPFallback(true)` is the request sent again over plain HTTP
   (`sendRequest` in `request.go`).
 - A non-2xx response becomes `*APIError` from RouterOS's JSON error body.
-  `204 No Content` returns `nil, nil`.
+  `204 No Content` and an empty 2xx body return `nil, nil`.
+- Requests time out after 90 seconds and response bodies are limited to 64 MiB
+  (`limit.go`). Draining before close reads at most `maxDrain` bytes.
 - Results are `interface{}` from `encoding/json`; `Decode` re-encodes them
   into a caller's struct.
-- The client holds no connection state and is safe for concurrent use like
-  `http.Client`.
+- `NewClient` builds one `http.Client` that refuses redirects from https to
+  http. It uses a transport shared by all clients with the same
+  `InsecureSkipVerify`, cloned from `http.DefaultTransport` on first use. Its
+  proxy setting applies to https requests only. A client given with
+  `WithHTTPClient` is used as is.
+- The client is safe for concurrent use.
 
 ## `api`
 

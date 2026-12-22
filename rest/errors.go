@@ -21,6 +21,7 @@ type APIError struct {
 	StatusCode int    `json:"error"`   // HTTP status code (e.g., 400, 404, 500)
 	Message    string `json:"message"` // short error description (e.g., "Not Found")
 	Detail     string `json:"detail"`  // detailed error explanation from RouterOS
+	cause      error  // why the body could not be read
 }
 
 // Error implements the error interface.
@@ -30,6 +31,12 @@ func (e *APIError) Error() string {
 		return fmt.Sprintf("routeros: %d %s: %s", e.StatusCode, e.Message, e.Detail)
 	}
 	return fmt.Sprintf("routeros: %d %s", e.StatusCode, e.Message)
+}
+
+// Unwrap returns the error that stopped the response body from being read,
+// such as [ErrResponseTooLarge], or nil.
+func (e *APIError) Unwrap() error {
+	return e.cause
 }
 
 // parseAPIError reads the response body and returns an *APIError.
@@ -43,6 +50,7 @@ func parseAPIError(resp *http.Response) error {
 		return &APIError{
 			StatusCode: resp.StatusCode,
 			Message:    fmt.Sprintf("failed to read response body: %v", err),
+			cause:      err,
 		}
 	}
 

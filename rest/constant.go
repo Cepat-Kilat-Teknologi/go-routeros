@@ -1,10 +1,26 @@
 package rest
 
+import "time"
+
 const (
 	// httpProtocol is the plain HTTP scheme used for unencrypted connections (port 80).
 	httpProtocol = "http"
 	// httpsProtocol is the TLS-secured HTTPS scheme used for encrypted connections (port 443).
 	httpsProtocol = "https"
+	// schemeSeparator follows the scheme in a URL.
+	schemeSeparator = "://"
+	// maxRedirects is net/http's default redirect limit.
+	maxRedirects = 10
+
+	// Settings of the standard http.DefaultTransport.
+	dialTimeout         = 30 * time.Second
+	idleConnTimeout     = 90 * time.Second
+	tlsHandshakeTimeout = 10 * time.Second
+	maxIdleConns        = 100
+
+	defaultTimeout         = 90 * time.Second
+	defaultMaxResponseSize = 64 << 20  // 64 MiB
+	maxDrain               = 256 << 10 // most bytes read before closing a body
 
 	// MethodGet is the HTTP GET method, used for retrieving data (Print).
 	MethodGet = "GET"
