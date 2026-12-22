@@ -1,6 +1,10 @@
 package api
 
-import "strings"
+import (
+	"errors"
+	"slices"
+	"strings"
+)
 
 // RequestOption configures a single API request.
 // Pass one or more RequestOption values to Print, Add, Set, Remove, or Run
@@ -34,7 +38,9 @@ func WithProplist(props ...string) RequestOption {
 // Users provide raw API Protocol query syntax including the "?" prefix.
 //
 // Query operators:
-//   - "?=key=value" or "?key=value" — push true if property equals value
+//   - "?name" — push true if the item has the property
+//   - "?-name" — push true if the item does not have the property
+//   - "?name=x" — push true if property equals x ("?=name=x" is also accepted)
 //   - "?>key=value" — push true if property > value
 //   - "?<key=value" — push true if property < value
 //   - "?#|" — pop two, push OR result
@@ -68,4 +74,16 @@ func collectRequestOptions(opts ...RequestOption) *requestOptions {
 // leading "=" and returns every property.
 func proplistWord(props []string) string {
 	return "=.proplist=" + strings.Join(props, ",")
+}
+
+// checkWords rejects empty words. A zero-length word ends a sentence, so the
+// words after it would reach the router as a new command.
+func checkWords(command string, opts *requestOptions) error {
+	if command == "" {
+		return errors.New("routeros: empty command word")
+	}
+	if slices.Contains(opts.query, "") {
+		return errors.New("routeros: empty query word")
+	}
+	return nil
 }

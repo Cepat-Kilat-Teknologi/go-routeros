@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -28,6 +29,7 @@ type clientConfig struct {
 	onReconnect   func()        // called after each successful reconnect
 	maxInFlight   int           // most commands waiting for a reply at once; 0 means no limit
 	cancelTimeout time.Duration // how long the router may take to confirm a /cancel; 0 means forever
+	listenLimit   int           // most replies queued per Listen stream; 0 or less means no limit
 }
 
 // Reconnect back-off: after a failed reconnect, calls fail at once with the
@@ -59,6 +61,8 @@ type Client struct {
 	// session, so the limit stays the same across reconnects.
 	inflight chan struct{}
 
+	listenLimit int // see WithListenBuffer; set once by Dial
+
 	mu        sync.Mutex
 	s         *session      // the current connection
 	closed    bool          // Close was called; never reconnect
@@ -67,6 +71,20 @@ type Client struct {
 	retryAt   time.Time     // no reconnect before this time
 	wait      time.Duration // current back-off; doubles on each failed reconnect
 }
+
+const (
+	// writeGrace lets a sentence that is being written when its context ends
+	// reach a router that is only slow, so the shared connection survives.
+	writeGrace = time.Second
+
+	// cancelWriteTimeout bounds the /cancel write of ListenReply.Cancel, which
+	// does not stop when the caller's context does.
+	cancelWriteTimeout = 5 * time.Second
+
+	// defaultListenLimit is the WithListenBuffer value when the option is
+	// not used.
+	defaultListenLimit = 10000
+)
 
 // session is one logged-in connection and the commands running on it. A
 // Client replaces its session when it reconnects; commands and Listen
@@ -88,6 +106,9 @@ type session struct {
 	tagSeq  uint64              // last .tag value handed out
 	pending map[string]*request // commands waiting for replies, by .tag
 	err     error               // set once the connection is unusable
+
+	writeGrace  time.Duration // time a running write gets after its ctx ends
+	cancelWrite time.Duration // time ListenReply.Cancel gets to write /cancel
 }
 
 // request is a command waiting for its replies.
@@ -201,6 +222,26 @@ func WithMaxInFlight(n int) ClientOption {
 	}
 }
 
+// WithListenBuffer sets how many replies each Listen stream queues for a
+// caller that has not received them yet. The default is 10000. Zero or less
+// means no limit, so a caller that falls behind uses memory without bound.
+//
+// The queue is in addition to the 16 replies held by ListenReply.Chan. When it
+// is full and another reply arrives, the stream is canceled on the router: that
+// reply and later ones are discarded, the replies already queued are still
+// delivered, then the channel is closed and ListenReply.Err returns an error
+// matching ErrListenOverflow. Other commands on the connection are not
+// affected.
+//
+//	client, err := api.Dial("192.168.88.1", "admin", "password",
+//	    api.WithListenBuffer(50000),
+//	)
+func WithListenBuffer(n int) ClientOption {
+	return func(c *clientConfig) {
+		c.listenLimit = n
+	}
+}
+
 // WithCancelTimeout sets how long the router may take to answer a /cancel.
 // A /cancel is sent when a command's context ends before its reply arrives,
 // and when a Listen stream is canceled. If the router sends nothing back in
@@ -239,19 +280,25 @@ func WithTimeout(d time.Duration) ClientOption {
 //   - TLS: 8729
 func resolveAddress(address string, useTLS bool) string {
 	// net.SplitHostPort returns an error if no port is present
-	if _, _, err := net.SplitHostPort(address); err != nil {
-		if useTLS {
-			return address + ":" + DefaultTLSPort
-		}
-		return address + ":" + DefaultPort
+	if _, _, err := net.SplitHostPort(address); err == nil {
+		return address
 	}
-	return address
+	port := DefaultPort
+	if useTLS {
+		port = DefaultTLSPort
+	}
+	// JoinHostPort adds the brackets an IPv6 address needs, so remove any
+	// the caller already wrote.
+	if strings.HasPrefix(address, "[") && strings.HasSuffix(address, "]") {
+		address = address[1 : len(address)-1]
+	}
+	return net.JoinHostPort(address, port)
 }
 
 // newClientFromConn creates a Client from an existing connection.
 // This is used internally for unit testing with mock connections.
 func newClientFromConn(conn net.Conn) *Client {
-	return &Client{s: newSession(conn), now: time.Now}
+	return &Client{s: newSession(conn), now: time.Now, listenLimit: defaultListenLimit}
 }
 
 // newSession wraps a connection that has not logged in yet.
@@ -262,6 +309,9 @@ func newSession(conn net.Conn) *session {
 		writer:  proto.NewWriter(conn),
 		wsem:    make(chan struct{}, 1),
 		pending: make(map[string]*request),
+
+		writeGrace:  writeGrace,
+		cancelWrite: cancelWriteTimeout,
 	}
 }
 
@@ -294,7 +344,7 @@ func DialContext(ctx context.Context, address, username, password string, opts .
 	}
 
 	// Apply all functional options to the configuration.
-	cfg := &clientConfig{}
+	cfg := &clientConfig{listenLimit: defaultListenLimit}
 	for _, opt := range opts {
 		opt(cfg)
 	}
@@ -306,7 +356,7 @@ func DialContext(ctx context.Context, address, username, password string, opts .
 	if err != nil {
 		return nil, err
 	}
-	c := &Client{s: s, now: time.Now}
+	c := &Client{s: s, now: time.Now, listenLimit: cfg.listenLimit}
 	if cfg.maxInFlight > 0 {
 		c.inflight = make(chan struct{}, cfg.maxInFlight)
 	}
@@ -385,11 +435,18 @@ func (c *Client) Close() error {
 // close closes the connection and marks it unusable.
 func (s *session) close() error {
 	s.mu.Lock()
+	// A session that already failed has closed its connection itself, so
+	// closing it again is not an error for the caller.
+	failed := s.err != nil && !errors.Is(s.err, net.ErrClosed)
 	if s.err == nil {
 		s.err = net.ErrClosed
 	}
 	s.mu.Unlock()
-	return s.conn.Close()
+	err := s.conn.Close()
+	if failed && errors.Is(err, net.ErrClosed) {
+		return nil
+	}
+	return err
 }
 
 // login handles authentication, auto-detecting the login method.
@@ -427,6 +484,10 @@ func (s *session) login(username, password string) error {
 	// The connection is closed by the router after a fatal error.
 	if sen.Word == replyFatal {
 		return parseFatalError(sen)
+	}
+
+	if sen.Word != replyDone {
+		return unexpectedLoginReply(sen)
 	}
 
 	// If !done contains a "ret" field, the router is using the legacy
@@ -486,8 +547,18 @@ func (s *session) loginLegacy(username, password, challenge string) error {
 		return parseFatalError(sen)
 	}
 
+	if sen.Word != replyDone {
+		return unexpectedLoginReply(sen)
+	}
+
 	// !done means successful legacy login.
 	return nil
+}
+
+// unexpectedLoginReply reports a reply that is neither success nor a known
+// failure, for example when the port does not speak the API protocol.
+func unexpectedLoginReply(sen *proto.Sentence) error {
+	return fmt.Errorf("routeros: login: unexpected reply %.64q", sen.Word)
 }
 
 // start launches the reader goroutine. Login runs before it, reading the
@@ -535,13 +606,19 @@ func (s *session) fail(cause error) {
 		s.err = cause
 	}
 	s.mu.Unlock()
+	// tls.Conn.Close first writes close_notify, which blocks for seconds on a
+	// stalled socket, so close the socket under it first.
+	if t, ok := s.conn.(*tls.Conn); ok {
+		_ = t.NetConn().Close()
+	}
 	_ = s.conn.Close()
 }
 
 // send writes one command sentence with the given .tag. Writes from
 // different goroutines are serialized. If ctx is canceled before the write
-// starts, nothing is sent; if it is canceled halfway through, the stream is
-// corrupt and the connection is closed.
+// starts, nothing is sent. A write already running gets writeGrace to finish,
+// because a partly written sentence corrupts the stream; if it does not, the
+// connection is closed.
 func (s *session) send(ctx context.Context, tag, command string, params map[string]string, opts *requestOptions) error {
 	select {
 	case s.wsem <- struct{}{}:
@@ -550,7 +627,17 @@ func (s *session) send(ctx context.Context, tag, command string, params map[stri
 	}
 	defer func() { <-s.wsem }()
 
-	stop := watchContext(ctx, func() { _ = s.conn.SetWriteDeadline(time.Unix(1, 0)) })
+	// select picks at random when the lock and ctx.Done are both ready.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return s.write(ctx, tag, command, params, opts)
+}
+
+// write writes one sentence and closes the connection if that fails. The
+// caller holds wsem.
+func (s *session) write(ctx context.Context, tag, command string, params map[string]string, opts *requestOptions) error {
+	stop := watchContext(ctx, func() { _ = s.conn.SetWriteDeadline(time.Now().Add(s.writeGrace)) })
 
 	s.writer.BeginSentence()
 	s.writer.WriteWord(command)
@@ -595,6 +682,8 @@ func (s *session) readLoop() {
 	for {
 		sen, err := s.reader.ReadSentence()
 		if err != nil {
+			// A protocol error leaves the socket open, so close it here.
+			s.fail(err)
 			s.shutdown(err)
 			return
 		}
@@ -613,9 +702,12 @@ func (s *session) readLoop() {
 		}
 
 		if req.listen != nil {
-			if req.listen.handle(sen) {
+			// Unregister first: once handle sees !done, Chan can close, and
+			// the command must not count as waiting after that.
+			if sen.Word == replyDone {
 				s.unregister(sen.Tag)
 			}
+			req.listen.handle(sen)
 			continue
 		}
 
@@ -651,6 +743,7 @@ func (s *session) shutdown(readErr error) {
 		s.err = readErr
 	}
 	cause := s.err
+	wrapped := s.connErr()
 	reqs := s.pending
 	s.pending = make(map[string]*request)
 	s.mu.Unlock()
@@ -660,7 +753,7 @@ func (s *session) shutdown(readErr error) {
 			req.listen.fail(cause)
 			continue
 		}
-		req.err = cause
+		req.err = wrapped
 		req.finish()
 		close(req.done)
 	}
@@ -671,6 +764,9 @@ func (s *session) shutdown(readErr error) {
 // stays usable and the rest of the command's replies are dropped.
 func (c *Client) execute(ctx context.Context, command string, params map[string]string, opts ...RequestOption) (*Reply, error) {
 	reqOpts := collectRequestOptions(opts...)
+	if err := checkWords(command, reqOpts); err != nil {
+		return nil, err
+	}
 
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("routeros: %w", err)
@@ -711,6 +807,12 @@ func (c *Client) execute(ctx context.Context, command string, params map[string]
 	case <-req.done:
 		return req.reply, req.err
 	case <-ctx.Done():
+		// select picks at random, so the reply may be here as well.
+		select {
+		case <-req.done:
+			return req.reply, req.err
+		default:
+		}
 		s.cancelCommand(tag)
 		return nil, fmt.Errorf("routeros: %w", ctx.Err())
 	}
@@ -821,6 +923,28 @@ func (s *session) sendCancel(ctx context.Context, tag string) error {
 		return err
 	}
 	return nil
+}
+
+// sendCancelWhenFree is sendCancel for a caller that nobody waits on. Another
+// command's slow write is no reason to close the connection, so it waits for
+// wsem without a limit; closing the connection ends that write and the wait.
+// The time limits start once it may write.
+func (s *session) sendCancelWhenFree(tag string) {
+	s.wsem <- struct{}{}
+	defer func() { <-s.wsem }()
+
+	req := &request{done: make(chan struct{})}
+	ct, err := s.register(req)
+	if err != nil {
+		return // the connection is already lost
+	}
+	if s.cancelTimeout > 0 {
+		go s.watchCancel(ct, req, nil)
+	}
+	ctx, stop := context.WithTimeout(context.Background(), s.cancelWrite)
+	defer stop()
+	// A failed write closes the connection, which ends every stream.
+	_ = s.write(ctx, ct, "/cancel", map[string]string{"tag": tag}, &requestOptions{})
 }
 
 // watchCancel closes the connection with ErrCancelTimeout unless the router

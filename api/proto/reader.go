@@ -2,8 +2,10 @@ package proto
 
 import (
 	"bufio"
+	"encoding/binary"
 	"fmt"
 	"io"
+	"math"
 	"strings"
 )
 
@@ -61,17 +63,25 @@ func (r *Reader) readLength() (int, error) {
 			return 0, err
 		}
 		return int(b&^0xF0)<<24 | int(buf[0])<<16 | int(buf[1])<<8 | int(buf[2]), nil
-	case b&0xF8 == 0xF0:
+	case b == 0xF0:
 		// 5-byte encoding: 11110000 (268435456+)
 		buf := make([]byte, 4)
 		if _, err := io.ReadFull(r.r, buf); err != nil {
 			return 0, err
 		}
-		return int(buf[0])<<24 | int(buf[1])<<16 | int(buf[2])<<8 | int(buf[3]), nil
+		n := binary.BigEndian.Uint32(buf)
+		if n > math.MaxInt32 { // would not fit a 32-bit int
+			return 0, fmt.Errorf("word length %d exceeds %d", n, maxWordLength)
+		}
+		return int(n), nil
 	default:
 		return 0, fmt.Errorf("unexpected length byte: 0x%02x", b)
 	}
 }
+
+// maxWordLength is far above any word RouterOS sends; a larger prefix means
+// the stream is corrupt or the peer is not a router.
+const maxWordLength = 16 << 20
 
 // readWord reads a single length-prefixed word from the stream.
 // Returns an empty string if the word length is zero (sentence terminator).
@@ -84,12 +94,19 @@ func (r *Reader) readWord() (string, error) {
 	if l == 0 {
 		return "", nil
 	}
-	// Read exactly l bytes for the word content.
-	buf := make([]byte, l)
-	if _, err := io.ReadFull(r.r, buf); err != nil {
+	if l > maxWordLength {
+		return "", fmt.Errorf("word length %d exceeds %d", l, maxWordLength)
+	}
+	// Grow the buffer as data arrives, so a length prefix alone cannot
+	// reserve memory.
+	var word strings.Builder
+	if n, err := io.CopyN(&word, r.r, int64(l)); err != nil {
+		if err == io.EOF && n > 0 {
+			err = io.ErrUnexpectedEOF
+		}
 		return "", err
 	}
-	return string(buf), nil
+	return word.String(), nil
 }
 
 // ReadSentence reads one complete sentence from the connection.
@@ -134,14 +151,20 @@ func (r *Reader) ReadSentence() (*Sentence, error) {
 		}
 
 		// Parse the word based on its prefix.
-		if strings.HasPrefix(word, ".tag=") {
+		switch {
+		case strings.HasPrefix(word, ".tag="):
 			// .tag is stored separately for async command correlation.
 			s.Tag = word[5:]
-		} else if strings.HasPrefix(word, "=") || strings.HasPrefix(word, ".") {
+		case strings.HasPrefix(word, "=") || strings.HasPrefix(word, "."):
 			// Attribute words are stored in both List (ordered) and Map (indexed).
 			k, v := ParseWord(word)
 			s.List = append(s.List, Pair{Key: k, Value: v})
 			s.Map[k] = v
+		case s.Word == "!fatal":
+			// The manual only says "!fatal with a reason". Traces show the
+			// reason as a bare word, without a key.
+			s.List = append(s.List, Pair{Key: "message", Value: word})
+			s.Map["message"] = word
 		}
 	}
 

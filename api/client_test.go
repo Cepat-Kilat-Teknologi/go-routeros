@@ -1,12 +1,16 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/md5"
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/hex"
+	"io"
 	"math/big"
 	"net"
 	"strings"
@@ -84,11 +88,19 @@ func (m *mockServer) handleLogin() {
 }
 
 // handleLoginLegacy answers a pre-6.43 login: it sends challenge, then
-// accepts the MD5 response without checking it.
-func (m *mockServer) handleLoginLegacy(challenge string) {
+// accepts only the MD5 response for password.
+func (m *mockServer) handleLoginLegacy(challenge, password string) {
 	m.readSentence()
 	m.writeSentence("!done", "=ret="+challenge)
-	m.readSentence()
+	sen, err := m.readSentence()
+	if err != nil {
+		return
+	}
+	raw, _ := hex.DecodeString(challenge)
+	sum := md5.Sum(append(append([]byte{0}, password...), raw...))
+	if sen.Map["response"] != "00"+hex.EncodeToString(sum[:]) {
+		m.writeSentence("!trap", "=message=invalid user name or password")
+	}
 	m.writeSentence("!done")
 }
 
@@ -108,7 +120,7 @@ func TestDial_PreV643(t *testing.T) {
 	srv, clientConn := newMockServer(t)
 	defer srv.close()
 
-	go srv.handleLoginLegacy("abcdef0123456789")
+	go srv.handleLoginLegacy("abcdef0123456789", "secret")
 
 	client := newClientFromConn(clientConn)
 	err := client.s.login("admin", "secret")
@@ -199,6 +211,9 @@ func TestClient_Print_WithProplist(t *testing.T) {
 
 func TestClient_Print_WithQuery(t *testing.T) {
 	srv, clientConn := newMockServer(t)
+	// ReadSentence drops query words, so keep the bytes the client sent.
+	var sent bytes.Buffer
+	srv.reader = proto.NewReader(io.TeeReader(srv.conn, &sent))
 
 	go func() {
 		defer srv.close()
@@ -216,6 +231,7 @@ func TestClient_Print_WithQuery(t *testing.T) {
 	)
 	require.NoError(t, err)
 	assert.Len(t, reply.Re, 1)
+	assert.Contains(t, sent.String(), "\x0b?type=ether")
 	client.Close()
 }
 
@@ -359,6 +375,28 @@ func TestClient_FatalError(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, "session terminated", fe.Message)
 	client.Close()
+}
+
+// The manual only says "!fatal with a reason". Traces show the bare form; the
+// =message= form is read as well.
+func TestClient_FatalReasonForms(t *testing.T) {
+	for name, word := range map[string]string{
+		"bare word": "session terminated",
+		"attribute": "=message=session terminated",
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv, client := loggedInClient(t)
+			go func() {
+				_, _ = srv.readSentence()
+				_ = srv.writeSentence("!fatal", word)
+			}()
+
+			_, err := client.Print(context.Background(), "/ip/address")
+			var fe *FatalError
+			require.ErrorAs(t, err, &fe)
+			assert.Equal(t, "session terminated", fe.Message)
+		})
+	}
 }
 
 func TestClient_Auth(t *testing.T) {

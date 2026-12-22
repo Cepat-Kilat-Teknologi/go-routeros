@@ -14,6 +14,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The pre-commit hook scans staged changes with gitleaks, which replaces a `grep` pattern that covered only Go files and missed `:=`.
 - `rest`: the client no longer follows a redirect from https to http, which resent the credentials and the request body unencrypted. A client passed to `WithHTTPClient` is not changed.
 
+### Added
+
+- `api.WithListenBuffer` and `api.ErrListenOverflow`: limit on the replies a `Listen` stream queues for a slow receiver.
+
 ### Changed
 
 - CI requires 90% test coverage in every package outside `example/`, not only in the total.
@@ -23,6 +27,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** `rest`: plain HTTP requests ignore `HTTP_PROXY` and no longer go through `http.DefaultTransport`, so a proxy cannot receive the password and a wrapper set there is not used. Use `WithHTTPClient` for a proxy.
 - **Breaking:** `rest` methods return an error for an option they cannot apply instead of dropping it: `WithQuery` outside `Run`, `WithFilter` outside `Print`, and `WithProplist` on `Add`, `Set` and `Remove`.
 - `rest`: clients for `https://` hosts now use the proxy from the environment (`HTTPS_PROXY`, `NO_PROXY`) and may negotiate HTTP/2.
+- `api`: a `Listen` stream queues at most 10000 unreceived replies by default; before, the queue had no limit. A stream that fills it is canceled, the queued replies are still delivered, and `Err` matches `ErrListenOverflow`. `WithListenBuffer(0)` removes the limit.
+- `api`: `ListenReply.Cancel` sends `/cancel` even if the context passed to it has ended, and can take up to 6 seconds (a 5 second bound plus the 1 second write grace). The 5 seconds include waiting for other commands to finish writing, so a long write by another command can make `Cancel` close the shared connection. Once you call `Cancel`, replies not yet in the `Chan` buffer are discarded.
+- `api`: a command whose context ends while it is being written gets 1 second to finish the write before the connection is closed, so a call can return up to 1 second after its deadline. A command whose context has already ended writes nothing.
+- `api`: if the reply has arrived by the time the context is seen to have ended, the call returns the reply.
+- `api`: login succeeds only on `!done`. Any other answer is an error.
+- `api`: an empty command or query word returns an error and nothing is sent. Such a word ended the sentence early, and the router read the words after it as a new command.
+- `api` and `api/proto`: a word longer than 16 MiB, or a length prefix from `0xF1` to `0xF7`, is now a read error.
 
 ### Fixed
 
@@ -32,6 +43,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `rest`: `*` is sent literally in paths and query values, also when written as `%2A`, and a space in a query value is sent as `%20` instead of `+`.
 - `rest`: valid percent escapes in a command are kept instead of rejected.
 - `rest`: a successful response with an empty body returns a nil result instead of an `EOF` error.
+- `api`: a read error closes the socket. Before, it stayed open until `Close`, and was never closed after a reconnect.
+- `api`: `Cancel` on a stream that had ended with replies still queued left `Chan`, `Err` and `Done` blocked.
+- `api`: `Cancel` with a context that had already ended could close the shared connection.
+- `api`: `Client.Close` returns nil when the connection had already failed.
+- `api`: commands waiting when the connection is lost return an error that wraps the cause, the same as later calls.
+- `api`: the reason sent with `!fatal` is now in `FatalError.Message`.
+- `api`: `Dial` accepts an IPv6 address without a port, such as `::1`.
+- `api`: over TLS, closing a stalled connection no longer blocks for several more seconds.
+- `api`: a `Listen` command could still count as pending for a moment after its `Chan` closed.
+- `api/proto`: a corrupt length prefix can no longer make the reader allocate gigabytes or panic on 32-bit platforms.
 
 ## [0.7.0] - 2026-12-18
 
