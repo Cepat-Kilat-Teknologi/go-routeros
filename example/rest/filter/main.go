@@ -5,13 +5,15 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"os"
 
 	"github.com/Cepat-Kilat-Teknologi/go-routeros/rest"
 )
 
 func main() {
 	client := rest.NewClient("https://192.168.88.1", "admin", "",
-		rest.WithInsecureSkipVerify(true), // self-signed certificate
+		// Testing only: true turns off certificate and hostname checks.
+		rest.WithInsecureSkipVerify(os.Getenv("ROUTEROS_INSECURE_SKIP_VERIFY") == "true"),
 	)
 	ctx := context.Background()
 

@@ -16,12 +16,13 @@ Go client for [MikroTik RouterOS](https://mikrotik.com/): the **REST API** (Rout
 
 ## Features
 
-- Both RouterOS interfaces in one module, with the same options and error types: `rest` for the v7 REST API, `api` for the API Protocol on v6 and v7.
-- Every call takes a `context.Context`. Canceling it sends `/cancel` to the router, and the connection stays usable.
+- Both RouterOS interfaces in one module: `rest` for the v7 REST API, `api` for the API Protocol on v6 and v7.
+- Every call takes a `context.Context`. In `api`, canceling a command that is waiting for its reply sends `/cancel` to the router and the connection stays usable. If the context ends while the command is still being written and the write does not finish, the client closes the connection, because a partly written command corrupts the stream.
 - One `api.Client` can be shared by many goroutines. Each command carries its own `.tag`, so replies never get mixed up.
 - `api.WithReconnect(true)` dials again after the router reboots or the link drops, without sending any command twice.
 - `api.WithMaxInFlight` and `api.WithCancelTimeout` keep thousands of goroutines on one client safe on RouterOS 6, which can stop answering a flooded connection.
-- `Listen` streams `/interface/listen`, `/log/listen` or `/interface/monitor-traffic` on a channel.
+- `Listen` streams `/interface/listen`, `/log/listen` or `/interface/monitor-traffic` on a channel. A consumer that falls 10,000 replies behind has its stream canceled with `api.ErrListenOverflow`; `api.WithListenBuffer` changes the limit.
+- `rest` requests time out after 90 seconds and responses are capped at 64 MiB; `rest.WithTimeout` and `rest.WithMaxResponseSize` change both.
 - Tested against real routers and CHR (see [Tested on](#tested-on)).
 
 ## Install
@@ -31,6 +32,17 @@ go get github.com/Cepat-Kilat-Teknologi/go-routeros
 ```
 
 Requires Go 1.26.12 or later.
+
+## Router setup
+
+The RouterOS user needs a group with these policies:
+
+- `api` package: `api`.
+- `rest` package: `api` and `rest-api`.
+
+The group also needs `read` to print and `write` to change settings.
+
+For TLS, assign a certificate to the service first. `api-ssl` without a certificate fails the handshake with current TLS clients, including Go's. See [docs/TLS_SETUP.md](docs/TLS_SETUP.md).
 
 ## Which package?
 
@@ -82,9 +94,9 @@ Full guide: [docs/API_PROTOCOL.md](docs/API_PROTOCOL.md)
 ## Quick start: `rest`
 
 ```go
-client := rest.NewClient("https://192.168.88.1", "admin", "password",
-    rest.WithInsecureSkipVerify(true), // self-signed certificate
-)
+// The certificate is verified. For a router with its own CA,
+// see docs/TLS_SETUP.md.
+client := rest.NewClient("https://192.168.88.1", "admin", "password")
 ctx := context.Background()
 
 result, err := client.Print(ctx, "ip/address",
@@ -104,6 +116,10 @@ Full guide: [docs/REST_API.md](docs/REST_API.md)
 ## Examples
 
 Runnable programs in [`example/`](example/). Change the address and credentials, then `go run ./example/api/basic`.
+
+- `api/basic`, `api/set` and `rest/basic` add an IP address and then remove it. They skip those steps unless `ROUTEROS_INTERFACE` names the interface to use.
+- `api/error-handling` sends an `add` that the router should reject. It runs only when `ROUTEROS_INTERFACE` is set.
+- The `rest` examples verify the router's certificate. For a test router with a self-signed certificate, `ROUTEROS_INSECURE_SKIP_VERIFY=true` turns verification off.
 
 | `api` | `rest` |
 |---|---|
@@ -128,12 +144,12 @@ API reference: [pkg.go.dev](https://pkg.go.dev/github.com/Cepat-Kilat-Teknologi/
 
 | RouterOS | Device | API (8728) | API-SSL (8729) | REST HTTP | REST HTTPS |
 |---|---|:-:|:-:|:-:|:-:|
-| 7.15 (stable) | CHR x86_64 | ✅ | ✅ | ✅ | ✅ |
-| 6.49.19 (long-term) | x86 | ✅ | ✅ | - | - |
-| 7.25.3 | CHR arm64 | ✅ | ✅ | - | - |
-| 6.49.24 | CHR x86_64 | ✅ | - | - | - |
+| 7.15 (stable) | CHR x86_64 | Yes | Yes | Yes | Yes |
+| 6.49.19 (long-term) | x86 | Yes | Yes | N/A | N/A |
+| 7.25.3 | CHR arm64 | Yes | Yes | - | - |
+| 6.49.24 | CHR x86_64 | Yes | - | N/A | N/A |
 
-A dash means not tested on that version; REST does not exist on v6. `WithReconnect` was tested on 7.25.3 and 6.49.24 (router rebooted under load) and on 6.49.19 (connections reset by a firewall rule). `WithMaxInFlight` and `WithCancelTimeout` were tested with 2000 goroutines on one client against all three.
+A dash means not tested. N/A: RouterOS v6 has no REST API. `WithReconnect` was tested on 7.25.3 and 6.49.24 (router rebooted under load) and on 6.49.19 (connections reset by a firewall rule). `WithMaxInFlight` and `WithCancelTimeout` were tested with 2000 goroutines on one client against all three.
 
 ## Contributing
 

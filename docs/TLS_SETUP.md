@@ -1,6 +1,8 @@
 # TLS/SSL Certificate Setup (RouterOS)
 
-Both the `api` package (port 8729) and `rest` package (port 443) support TLS-encrypted connections. RouterOS requires a certificate to be configured on the router before TLS services will work.
+Both the `api` package (port 8729) and `rest` package (port 443) support TLS-encrypted connections. RouterOS requires a certificate to be configured on the router before TLS services will work. `api-ssl` without a certificate fails the handshake with current TLS clients, including Go's.
+
+The RouterOS user also needs the `api` policy for the `api` package, and the `api` and `rest-api` policies for the `rest` package.
 
 This guide has been tested on:
 - **RouterOS 7.15 (stable)**: CHR x86_64
@@ -50,70 +52,86 @@ Verify with:
 
 ## Step 5: Connect with Go
 
-**API Protocol (TLS):**
+### Verifying the router's certificate
+
+Export the CA certificate on the router:
+
+```routeros
+/certificate export-certificate local-ca export-passphrase=""
+```
+
+Download the `.crt` file from the router's file system with Winbox or FTP, then
+load it into a pool:
 
 ```go
-// Option 1: skip certificate verification. For testing only; in production
-// verify the router's CA as shown under "Export the CA certificate" below.
-client, err := api.Dial("192.168.88.1", "admin", "password",
-    api.WithTLSConfig(&tls.Config{
-        InsecureSkipVerify: true,
-    }),
-)
+caCert, err := os.ReadFile("local-ca.crt")
+if err != nil {
+    log.Fatal(err)
+}
+pool := x509.NewCertPool()
+if !pool.AppendCertsFromPEM(caCert) {
+    log.Fatal("no certificate found in local-ca.crt")
+}
+tlsConfig := &tls.Config{RootCAs: pool}
+```
 
-// Option 2: Simple TLS (uses system CA pool)
+API Protocol:
+
+```go
 client, err := api.Dial("192.168.88.1", "admin", "password",
-    api.WithTLS(true),
+    api.WithTLSConfig(tlsConfig),
 )
 ```
 
-**REST API (HTTPS):**
+REST API. The host must start with `https://`; without it the client uses plain
+HTTP. `WithHTTPClient` replaces the client's own settings, so set the timeout on
+the `http.Client`, and stop redirects so the credentials cannot be resent over
+plain HTTP:
 
 ```go
-// Self-signed certificate. The host must start with https://; without it the
-// client uses plain HTTP.
 client := rest.NewClient("https://192.168.88.1", "admin", "password",
+    rest.WithHTTPClient(&http.Client{
+        Timeout:   30 * time.Second,
+        Transport: &http.Transport{TLSClientConfig: tlsConfig},
+        CheckRedirect: func(*http.Request, []*http.Request) error {
+            return http.ErrUseLastResponse
+        },
+    }),
+)
+```
+
+If the router's certificate comes from a CA your system already trusts, use
+`api.WithTLS(true)`, or a plain `rest.NewClient` with an `https://` host.
+
+### Skipping verification (testing only)
+
+```go
+client, err := api.Dial("192.168.88.1", "admin", "password",
+    api.WithTLSConfig(&tls.Config{InsecureSkipVerify: true}),
+)
+
+restClient := rest.NewClient("https://192.168.88.1", "admin", "password",
     rest.WithInsecureSkipVerify(true),
 )
 ```
 
-## Security Best Practices
+## Hardening
 
-**Restrict service access by IP:**
+Restrict the services by source address:
 
 ```routeros
 /ip service set api-ssl address=192.168.88.0/24
 /ip service set www-ssl address=192.168.88.0/24
 ```
 
-**Disable insecure (plaintext) services after TLS is working:**
+Once TLS works, disable the plaintext services:
 
 ```routeros
 /ip service disable api
 /ip service disable www
 ```
 
-**Export the CA certificate** for client-side verification (avoids `InsecureSkipVerify`):
-
-```routeros
-/certificate export-certificate local-ca export-passphrase=""
-```
-
-Download the exported `.crt` file from the router's file system via Winbox or FTP, then load it in your Go client:
-
-```go
-caCert, _ := os.ReadFile("local-ca.crt")
-caCertPool := x509.NewCertPool()
-caCertPool.AppendCertsFromPEM(caCert)
-
-client, err := api.Dial("192.168.88.1", "admin", "password",
-    api.WithTLSConfig(&tls.Config{
-        RootCAs: caCertPool,
-    }),
-)
-```
-
-**ECDSA alternative** (faster handshake on RouterOS v7):
+For a faster handshake on RouterOS v7, use ECDSA keys in place of steps 1 and 2:
 
 ```routeros
 /certificate add name=local-ca common-name=local-ca key-usage=key-cert-sign,crl-sign key-type=ecdsa curve=secp384r1 days-valid=3650

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"os"
 
 	"github.com/Cepat-Kilat-Teknologi/go-routeros/api"
 )
@@ -17,10 +18,16 @@ func main() {
 
 	ctx := context.Background()
 
+	iface := os.Getenv("ROUTEROS_INTERFACE")
+	if iface == "" {
+		log.Println("ROUTEROS_INTERFACE is not set; skipping the steps that change the router")
+		return
+	}
+
 	// Add a new IP address
 	reply, err := client.Add(ctx, "/ip/address", map[string]string{
 		"address":   "10.0.0.1/24",
-		"interface": "ether1",
+		"interface": iface,
 		"comment":   "Added via API",
 	})
 	if err != nil {

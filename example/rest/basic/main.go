@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"os"
 
 	"github.com/Cepat-Kilat-Teknologi/go-routeros/rest"
 )
@@ -31,7 +32,8 @@ type SystemResource struct {
 
 func main() {
 	client := rest.NewClient("https://192.168.88.1", "admin", "",
-		rest.WithInsecureSkipVerify(true), // self-signed certificate
+		// Testing only: true turns off certificate and hostname checks.
+		rest.WithInsecureSkipVerify(os.Getenv("ROUTEROS_INSECURE_SKIP_VERIFY") == "true"),
 	)
 	ctx := context.Background()
 
@@ -69,12 +71,18 @@ func main() {
 			addr.ID, addr.Address, addr.Interface, addr.Disabled)
 	}
 
+	iface := os.Getenv("ROUTEROS_INTERFACE")
+	if iface == "" {
+		log.Println("ROUTEROS_INTERFACE is not set; skipping the steps that change the router")
+		return
+	}
+
 	// =========================================
 	// Add — create a new record
 	// =========================================
 	payload, _ := json.Marshal(map[string]string{
 		"address":   "10.0.0.1/24",
-		"interface": "ether1",
+		"interface": iface,
 	})
 	added, err := client.Add(ctx, "ip/address", payload)
 	if err != nil {

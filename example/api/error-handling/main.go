@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"os"
 
 	"github.com/Cepat-Kilat-Teknologi/go-routeros/api"
 )
@@ -31,16 +32,19 @@ func main() {
 		}
 	}
 
-	// Example 2: Adding with invalid parameters
-	_, err = client.Add(ctx, "/ip/address", map[string]string{
-		"address":   "invalid-address",
-		"interface": "nonexistent",
-	})
-	if err != nil {
-		if de, ok := err.(*api.DeviceError); ok {
-			fmt.Printf("\nDeviceError caught!\n")
-			fmt.Printf("  Category: %d\n", de.Category)
-			fmt.Printf("  Message:  %s\n", de.Message)
+	// Example 2: Adding with invalid parameters. This is a write request that
+	// the router should reject, so it only runs when ROUTEROS_INTERFACE is set.
+	if os.Getenv("ROUTEROS_INTERFACE") != "" {
+		_, err = client.Add(ctx, "/ip/address", map[string]string{
+			"address":   "invalid-address",
+			"interface": "nonexistent",
+		})
+		if err != nil {
+			if de, ok := err.(*api.DeviceError); ok {
+				fmt.Printf("\nDeviceError caught!\n")
+				fmt.Printf("  Category: %d\n", de.Category)
+				fmt.Printf("  Message:  %s\n", de.Message)
+			}
 		}
 	}
 
