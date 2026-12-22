@@ -27,7 +27,7 @@ jobs:
       code: ${{ steps.filter.outputs.code }}
     steps:
       - name: Checkout code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
@@ -57,7 +57,7 @@ jobs:
           while IFS= read -r f; do
             case "$f" in
               *.md|docs/*|LICENSE|LICENSE.*|.gitignore|.gitattributes|.editorconfig|.claude/*|CODEOWNERS|\
-              .github/CODEOWNERS|.github/ISSUE_TEMPLATE/*|.github/pull_request_template.md|\
+              .github/CODEOWNERS|.github/ISSUE_TEMPLATE/*|\
               .github/PULL_REQUEST_TEMPLATE/*|.github/dependabot.yml|.github/actionlint.yaml|\
               .gitleaks.toml|.gitleaksignore|.github/workflows/gitleaks.yml|.env.example|.env.*.example|*.http) ;;
               *) out true "code file: $f" ;;
@@ -78,9 +78,9 @@ jobs:
     runs-on: ${{ matrix.os }}
     environment: ci
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ matrix.go-version }}
           check-latest: true
@@ -89,7 +89,11 @@ jobs:
         run: go build ./...
 
       - name: Test
-        run: go test ./api/... ./api/proto/... ./rest/... -v -race -coverprofile=coverage.out -covermode=atomic
+        shell: bash
+        run: |
+          pkgs=$(go list ./... | grep -vE '/example(/|$)')
+          # shellcheck disable=SC2086 # one argument per package
+          go test $pkgs -v -race -coverprofile=coverage.out -covermode=atomic
 
       - name: Vet
         run: go vet ./...
@@ -101,16 +105,32 @@ jobs:
         if: runner.os != 'Windows'
         shell: bash
         run: |
-          COVERAGE=$(go tool cover -func=coverage.out | grep total | awk '{print $3}' | sed 's/%//')
-          echo "Total coverage: ${COVERAGE}%"
-          if [ "$(echo "$COVERAGE < 90.0" | bc -l)" -eq 1 ]; then
-            echo "::error::Coverage ${COVERAGE}% is below 90%"
-            exit 1
-          fi
+          pkgs=$(go list ./... | grep -vE '/example(/|$)')
+          failed=0
+          for pkg in $pkgs; do
+            # Profile lines are "<import path>/<file>.go:<range> <statements> <count>".
+            awk -v pkg="$pkg" '
+              NR > 1 {
+                dir = $1
+                sub(/\/[^\/]*$/, "", dir)
+                if (dir == pkg) { total += $2; if ($3 > 0) covered += $2 }
+              }
+              END {
+                if (!total) { print pkg ": no statements"; exit }
+                pct = 100 * covered / total
+                printf "%s: %.1f%%\n", pkg, pct
+                if (pct < 90) {
+                  printf "::error::Coverage of %s is %.2f%%, below 90%%\n", pkg, pct
+                  exit 1
+                }
+              }
+            ' coverage.out || failed=1
+          done
+          exit "$failed"
 
       - name: Upload coverage reports to Codecov
         if: matrix.os == 'ubuntu-latest'
-        uses: codecov/codecov-action@v7
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           slug: Cepat-Kilat-Teknologi/go-routeros
@@ -147,9 +167,9 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: '1.26'
           check-latest: true
@@ -163,15 +183,15 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: '1.26'
           check-latest: true
 
       - name: golangci-lint
-        uses: golangci/golangci-lint-action@v9
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
           version: v2.15.0
           args: ./...

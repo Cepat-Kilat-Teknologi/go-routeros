@@ -30,7 +30,7 @@ Go client for [MikroTik RouterOS](https://mikrotik.com/): the **REST API** (Rout
 go get github.com/Cepat-Kilat-Teknologi/go-routeros
 ```
 
-Requires Go 1.26.11 or later.
+Requires Go 1.26.12 or later.
 
 ## Which package?
 

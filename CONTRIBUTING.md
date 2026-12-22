@@ -19,7 +19,7 @@ How to set up, test and submit changes to go-routeros.
 
 ### Prerequisites
 
-- Go 1.26.11 or later
+- Go 1.26.12 or later
 - Make (optional, for convenience commands)
 
 ### Running Tests
