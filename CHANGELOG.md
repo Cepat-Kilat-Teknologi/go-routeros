@@ -12,10 +12,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The minimum Go version is now 1.26.12, which fixes standard library vulnerabilities reachable from this module.
 - A release is published only after build, vet, race tests and govulncheck pass, and only the release job can write to the repository.
 - The pre-commit hook scans staged changes with gitleaks, which replaces a `grep` pattern that covered only Go files and missed `:=`.
+- `rest`: the client no longer follows a redirect from https to http, which resent the credentials and the request body unencrypted. A client passed to `WithHTTPClient` is not changed.
 
 ### Changed
 
 - CI requires 90% test coverage in every package outside `example/`, not only in the total.
+- **Breaking:** `rest`: a command containing `?`, `#`, an invalid percent escape or a `..` segment (also encoded, such as `%2e%2e`) is rejected before any request is sent. Pass query strings with `WithFilter` or `WithQuery`.
+- **Breaking:** `rest`: requests now time out after 90 seconds instead of never. `WithTimeout(0)` disables the timeout.
+- **Breaking:** `rest`: response bodies are limited to 64 MiB. A larger body is an error matching `ErrResponseTooLarge`. Change the limit with the new `WithMaxResponseSize` option.
+- **Breaking:** `rest`: plain HTTP requests ignore `HTTP_PROXY` and no longer go through `http.DefaultTransport`, so a proxy cannot receive the password and a wrapper set there is not used. Use `WithHTTPClient` for a proxy.
+- **Breaking:** `rest` methods return an error for an option they cannot apply instead of dropping it: `WithQuery` outside `Run`, `WithFilter` outside `Print`, and `WithProplist` on `Add`, `Set` and `Remove`.
+- `rest`: clients for `https://` hosts now use the proxy from the environment (`HTTPS_PROXY`, `NO_PROXY`) and may negotiate HTTP/2.
+
+### Fixed
+
+- `rest`: connections are reused, also between clients, instead of a new one being opened for every HTTPS request.
+- `rest`: `Run` with a `null` payload and `WithProplist` or `WithQuery` no longer panics, and large integers in the payload keep their value.
+- `rest`: the host scheme is matched in any case, a host such as `httpsgw.local` is no longer treated as HTTPS, and a trailing slash no longer produces `//rest`.
+- `rest`: `*` is sent literally in paths and query values, also when written as `%2A`, and a space in a query value is sent as `%20` instead of `+`.
+- `rest`: valid percent escapes in a command are kept instead of rejected.
+- `rest`: a successful response with an empty body returns a nil result instead of an `EOF` error.
 
 ## [0.7.0] - 2026-12-18
 

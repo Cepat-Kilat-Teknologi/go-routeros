@@ -10,15 +10,19 @@
 //
 // Usage:
 //
-//	client := rest.NewClient("https://192.168.88.1", "admin", "password",
-//	    rest.WithInsecureSkipVerify(true), // self-signed certificate
-//	)
+//	client := rest.NewClient("https://192.168.88.1", "admin", "password")
 //	result, err := client.Print(ctx, "ip/address")
+//
+// The router certificate is verified. [WithInsecureSkipVerify] turns that off
+// and is meant for testing only.
+//
+// A command is the URL path below /rest, such as "ip/address/*1". Characters
+// that a path cannot hold are escaped, and valid percent escapes are kept, so
+// write a literal '%', '?' or '#' in a name as %25, %3F or %23.
 package rest
 
 import (
 	"context"
-	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -31,16 +35,17 @@ import (
 type ClientOption func(*Client)
 
 // Client holds connection configuration and credentials for a RouterOS device.
-// A Client is safe for concurrent use by multiple goroutines because each
-// request creates its own HTTP client and request objects.
+// A Client is safe for concurrent use by multiple goroutines. Connections to the
+// router are reused, also between clients.
 type Client struct {
 	host               string        // RouterOS device hostname or IP (with optional scheme)
 	username           string        // authentication username
 	password           string        // authentication password
 	insecureSkipVerify bool          // skip TLS certificate verification (for self-signed certs)
 	timeout            time.Duration // HTTP client timeout for each request
-	httpClient         *http.Client  // custom HTTP client (overrides other settings if set)
+	httpClient         *http.Client  // built by NewClient unless set by WithHTTPClient
 	httpFallback       bool          // retry over plain HTTP when the HTTPS handshake fails
+	maxResponseSize    int64
 }
 
 // NewClient creates a new RouterOS REST API client.
@@ -48,23 +53,41 @@ type Client struct {
 //   - "192.168.88.1" — uses HTTP by default
 //   - "https://192.168.88.1" — uses HTTPS
 //
-// Example:
+// Plain HTTP requests are sent directly to the host: HTTP_PROXY is ignored and
+// a wrapper set on http.DefaultTransport is not used, because a proxy would
+// receive the password. To use a proxy, pass a client to [WithHTTPClient].
+//
+// Requests time out after 90 seconds (see [WithTimeout]) and response bodies
+// are limited to 64 MiB (see [WithMaxResponseSize]).
+//
+// Example, verifying the router certificate:
 //
 //	client := rest.NewClient("https://192.168.88.1", "admin", "password",
-//	    rest.WithInsecureSkipVerify(true),
 //	    rest.WithTimeout(30 * time.Second),
 //	)
+//
+// For testing only, rest.WithInsecureSkipVerify(true) accepts any certificate.
 func NewClient(host, username, password string, opts ...ClientOption) *Client {
 	c := &Client{
 		host:     host,
 		username: username,
 		password: password,
+
+		timeout:         defaultTimeout,
+		maxResponseSize: defaultMaxResponseSize,
 	}
 	// Apply all functional options.
 	for _, opt := range opts {
 		opt(c)
 	}
+	if c.httpClient == nil {
+		c.httpClient = c.newHTTPClient()
+	}
 	return c
+}
+
+func (c *Client) newHTTPClient() *http.Client {
+	return createHTTPClient(c.insecureSkipVerify, c.timeout)
 }
 
 // WithInsecureSkipVerify skips TLS certificate verification.
@@ -79,9 +102,20 @@ func WithInsecureSkipVerify(skip bool) ClientOption {
 
 // WithTimeout sets the HTTP client timeout for each request.
 // This is the total time allowed for a single HTTP request/response cycle.
+// The default is 90 seconds; zero disables the timeout.
 func WithTimeout(d time.Duration) ClientOption {
 	return func(c *Client) {
 		c.timeout = d
+	}
+}
+
+// WithMaxResponseSize limits the number of bytes read from a response body,
+// for success and error responses. A larger body is an error that matches
+// [ErrResponseTooLarge]; truncated data is never returned. The default is
+// 64 MiB; zero or a negative value removes the limit.
+func WithMaxResponseSize(n int64) ClientOption {
+	return func(c *Client) {
+		c.maxResponseSize = n
 	}
 }
 
@@ -98,47 +132,28 @@ func WithHTTPFallback(enabled bool) ClientOption {
 
 // WithHTTPClient sets a custom http.Client, overriding InsecureSkipVerify and Timeout.
 // Use this for advanced HTTP configuration (custom transport, proxy, etc.).
+// It is the only way to send plain HTTP requests through a proxy.
 func WithHTTPClient(hc *http.Client) ClientOption {
 	return func(c *Client) {
 		c.httpClient = hc
 	}
 }
 
-// cleanHost strips the protocol scheme (http:// or https://) from a host string.
+// cleanHost strips the protocol scheme (http:// or https://, in any case) and
+// trailing slashes from a host string.
 // The scheme is determined separately by resolveProtocol.
 func cleanHost(host string) string {
-	host = strings.TrimPrefix(host, "https://")
-	host = strings.TrimPrefix(host, "http://")
-	return host
-}
-
-// getHTTPClient returns the configured http.Client.
-// If a custom client was provided via WithHTTPClient, it is returned as-is.
-// Otherwise, a new client is created with the configured timeout and TLS settings.
-func (c *Client) getHTTPClient(protocol string) *http.Client {
-	// Return custom client if provided.
-	if c.httpClient != nil {
-		return c.httpClient
-	}
-
-	client := &http.Client{}
-	// Apply timeout if configured.
-	if c.timeout > 0 {
-		client.Timeout = c.timeout
-	}
-	// Configure TLS transport for HTTPS connections.
-	if protocol == httpsProtocol {
-		client.Transport = &http.Transport{
-			TLSClientConfig: &tls.Config{
-				InsecureSkipVerify: c.insecureSkipVerify,
-			},
+	for _, scheme := range []string{httpsProtocol, httpProtocol} {
+		if hasScheme(host, scheme) {
+			host = host[len(scheme+schemeSeparator):]
+			break
 		}
 	}
-	return client
+	return strings.TrimRight(host, "/")
 }
 
 // resolveProtocol determines the protocol (http or https) from the host string.
-// If the host starts with "https://", HTTPS is used; otherwise HTTP.
+// If the host starts with "https://" (in any case), HTTPS is used; otherwise HTTP.
 func (c *Client) resolveProtocol() string {
 	return determineProtocolFromURL(c.host)
 }
@@ -159,7 +174,10 @@ func (c *Client) buildURL(command string, opts *requestOptions) string {
 
 	// Append query parameters (.proplist, filters) if present.
 	q := buildURLQuery(opts)
-	if encoded := q.Encode(); encoded != "" {
+	// Encode writes a space as "+" and "*" as %2A. The router needs a literal
+	// "*" in record IDs, and "+" is not a space to it. A literal "+" or "%" is
+	// already escaped, so the replacements cannot touch one.
+	if encoded := queryReplacer.Replace(q.Encode()); encoded != "" {
 		return baseURL + "?" + encoded
 	}
 	return baseURL
@@ -169,19 +187,28 @@ func (c *Client) buildURL(command string, opts *requestOptions) string {
 // This is the core method that all CRUD operations delegate to.
 //
 // The method determines how options are applied:
-//   - GET/DELETE: options are sent as URL query parameters
-//   - POST: options are merged into the JSON payload body
-//   - PUT/PATCH: options are not applied (payload is sent as-is)
+//   - GET: proplist and filter are sent as URL query parameters
+//   - POST: proplist and query are merged into the JSON payload body
+//   - PUT/PATCH/DELETE: no options
+//
+// An option the method cannot apply is an error.
 func (c *Client) execute(ctx context.Context, method, command string, payload []byte, opts ...RequestOption) (interface{}, error) {
+	command, err := escapeCommand(command)
+	if err != nil {
+		return nil, err
+	}
 	reqOpts := collectRequestOptions(opts...)
+	if err := checkOptions(method, reqOpts); err != nil {
+		return nil, err
+	}
 
 	var finalURL string
 	var finalPayload []byte
 
 	// Build the URL and payload based on the HTTP method.
 	switch method {
-	case MethodGet, MethodDelete:
-		// For GET and DELETE, options go into URL query parameters.
+	case MethodGet:
+		// For GET, options go into URL query parameters.
 		finalURL = c.buildURL(command, reqOpts)
 		finalPayload = payload
 	case MethodPost:
@@ -193,14 +220,11 @@ func (c *Client) execute(ctx context.Context, method, command string, payload []
 		}
 		finalPayload = merged
 	default:
-		// For PUT and PATCH, use the URL without options.
+		// PUT, PATCH and DELETE take no options.
 		finalURL = c.buildURL(command, nil)
 		finalPayload = payload
 	}
 
-	// Create the HTTP client based on the detected protocol.
-	protocol := c.resolveProtocol()
-	httpClient := c.getHTTPClient(protocol)
 	requestBody := createRequestBody(finalPayload)
 
 	// Build the HTTP request with authentication and content type.
@@ -220,9 +244,17 @@ func (c *Client) execute(ctx context.Context, method, command string, payload []
 
 	// Execute the HTTP request. With WithHTTPFallback, a failed HTTPS
 	// handshake is retried over plain HTTP.
+	httpClient := c.httpClient
+	if httpClient == nil {
+		// A zero-value Client, not built by NewClient.
+		httpClient = c.newHTTPClient()
+	}
 	response, err := sendRequest(httpClient, request, config, c.httpFallback)
 	if err != nil {
 		return nil, err
+	}
+	if c.maxResponseSize > 0 {
+		response.Body = limitBody(response.Body, c.maxResponseSize)
 	}
 	defer closeResponseBody(response.Body)
 

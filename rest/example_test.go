@@ -10,9 +10,9 @@ import (
 )
 
 func ExampleNewClient() {
-	client := rest.NewClient("https://192.168.88.1", "admin", "",
-		rest.WithInsecureSkipVerify(true), // self-signed certificate
-	)
+	// The router certificate is verified. For testing only,
+	// rest.WithInsecureSkipVerify(true) accepts any certificate.
+	client := rest.NewClient("https://192.168.88.1", "admin", "")
 
 	result, err := client.Print(context.Background(), "ip/address")
 	if err != nil {

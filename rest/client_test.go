@@ -23,7 +23,7 @@ func TestNewClient_Defaults(t *testing.T) {
 	assert.Equal(t, "admin", c.username)
 	assert.Equal(t, "", c.password)
 	assert.False(t, c.insecureSkipVerify)
-	assert.Nil(t, c.httpClient)
+	assert.NotNil(t, c.httpClient)
 }
 
 func TestNewClient_WithInsecureSkipVerify(t *testing.T) {
@@ -279,25 +279,6 @@ func TestClient_BasicAuth(t *testing.T) {
 	require.NoError(t, err)
 }
 
-func TestClient_getHTTPClient_CustomClient(t *testing.T) {
-	custom := &http.Client{Timeout: 5 * time.Second}
-	c := NewClient("192.168.88.1", "admin", "", WithHTTPClient(custom))
-	assert.Equal(t, custom, c.getHTTPClient("https"))
-}
-
-func TestClient_getHTTPClient_InsecureSkipVerify(t *testing.T) {
-	c := NewClient("192.168.88.1", "admin", "", WithInsecureSkipVerify(true))
-	httpClient := c.getHTTPClient("https")
-	transport := httpClient.Transport.(*http.Transport)
-	assert.True(t, transport.TLSClientConfig.InsecureSkipVerify)
-}
-
-func TestClient_getHTTPClient_WithTimeout(t *testing.T) {
-	c := NewClient("192.168.88.1", "admin", "", WithTimeout(15*time.Second))
-	httpClient := c.getHTTPClient("http")
-	assert.Equal(t, 15*time.Second, httpClient.Timeout)
-}
-
 func TestClient_Execute_PostWithInvalidJSONPayload(t *testing.T) {
 	server := newTestServer(t, jsonHandler(200, map[string]string{"ok": "true"}))
 	defer server.Close()
@@ -416,6 +397,7 @@ func TestClient_cleanHost(t *testing.T) {
 	}{
 		{"https://192.168.88.1", "192.168.88.1"},
 		{"http://192.168.88.1", "192.168.88.1"},
+		{"HTTPS://192.168.88.1/", "192.168.88.1"},
 		{"192.168.88.1", "192.168.88.1"},
 	}
 	for _, tt := range tests {
@@ -499,4 +481,197 @@ func TestClient_HandshakeFailure_WithHTTPFallback(t *testing.T) {
 	_, err = c.Add(context.Background(), "ip/address", []byte(`{"address":"10.0.0.1/24"}`))
 	require.NoError(t, err)
 	assert.Equal(t, `{"address":"10.0.0.1/24"}`, body.Load())
+}
+
+// countingServer counts the connections opened and the requests received.
+func countingServer(t *testing.T, useTLS bool, handler http.HandlerFunc) (server *httptest.Server, conns, requests *atomic.Int32) {
+	t.Helper()
+	conns, requests = &atomic.Int32{}, &atomic.Int32{}
+	server = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		handler(w, r)
+	}))
+	server.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			conns.Add(1)
+		}
+	}
+	if useTLS {
+		server.StartTLS()
+	} else {
+		server.Start()
+	}
+	t.Cleanup(server.Close)
+	return server, conns, requests
+}
+
+func TestClient_ReusesConnection(t *testing.T) {
+	server, conns, requests := countingServer(t, true, jsonHandler(200, map[string]string{"ok": "true"}))
+	c := NewClient(server.URL, "admin", "secret", WithInsecureSkipVerify(true))
+
+	for range 20 {
+		_, err := c.Print(context.Background(), "ip/address")
+		require.NoError(t, err)
+	}
+	assert.Equal(t, int32(20), requests.Load())
+	assert.Equal(t, int32(1), conns.Load())
+}
+
+func redirectTo(target string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target+r.URL.Path, http.StatusTemporaryRedirect)
+	}
+}
+
+func TestClient_RefusesHTTPSToHTTPRedirect(t *testing.T) {
+	plain, _, plainRequests := countingServer(t, false, jsonHandler(200, "leaked"))
+	secure, _, _ := countingServer(t, true, redirectTo(plain.URL))
+	c := NewClient(secure.URL, "admin", "secret", WithInsecureSkipVerify(true))
+
+	_, err := c.Run(context.Background(), "ping", []byte(`{"address":"10.0.0.1"}`))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "redirect from https to http")
+	assert.Zero(t, plainRequests.Load())
+}
+
+func TestClient_FollowsSecureRedirect(t *testing.T) {
+	target, _, _ := countingServer(t, true, jsonHandler(200, "ok"))
+	// httptest TLS servers share one certificate and listen on 127.0.0.1.
+	secure, _, _ := countingServer(t, true, redirectTo(target.URL))
+	c := NewClient(secure.URL, "admin", "secret", WithInsecureSkipVerify(true))
+
+	result, err := c.Print(context.Background(), "ip/address")
+	require.NoError(t, err)
+	assert.Equal(t, "ok", result)
+}
+
+func TestClient_StopsRedirectLoop(t *testing.T) {
+	server, _, requests := countingServer(t, false, func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, r.URL.Path, http.StatusTemporaryRedirect)
+	})
+	_, err := NewClient(server.URL, "admin", "").Print(context.Background(), "ip/address")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "stopped after 10 redirects")
+	assert.Equal(t, int32(10), requests.Load())
+}
+
+func TestClient_RejectsUnsafeCommand(t *testing.T) {
+	server, _, requests := countingServer(t, false, jsonHandler(200, "ok"))
+	c := NewClient(server.URL, "admin", "")
+
+	for _, command := range []string{
+		"ip/address?dynamic=true", "ip/address#x", "ip/%2e%2e/user", "ip/../user", "..", "ip/address/..",
+	} {
+		_, err := c.Remove(context.Background(), command)
+		require.Error(t, err, command)
+		assert.Contains(t, err.Error(), "invalid command", command)
+	}
+	assert.Zero(t, requests.Load())
+
+	for _, command := range []string{"ip/address/*1", "interface/ether1..2", "system/resource"} {
+		_, err := c.Print(context.Background(), command)
+		require.NoError(t, err, command)
+	}
+}
+
+func TestClient_RejectsUnsupportedOption(t *testing.T) {
+	server, _, requests := countingServer(t, false, jsonHandler(200, "ok"))
+	c := NewClient(server.URL, "admin", "")
+	ctx := context.Background()
+	proplist := WithProplist("name")
+	query := WithQuery("type=ether")
+	filter := WithFilter(map[string]string{"dynamic": "true"})
+
+	calls := map[string]func() (interface{}, error){
+		"Print query":     func() (interface{}, error) { return c.Print(ctx, "a", query) },
+		"Run filter":      func() (interface{}, error) { return c.Run(ctx, "a", nil, filter) },
+		"Add proplist":    func() (interface{}, error) { return c.Add(ctx, "a", nil, proplist) },
+		"Add query":       func() (interface{}, error) { return c.Add(ctx, "a", nil, query) },
+		"Set filter":      func() (interface{}, error) { return c.Set(ctx, "a/*1", nil, filter) },
+		"Remove filter":   func() (interface{}, error) { return c.Remove(ctx, "a/*1", filter) },
+		"Remove query":    func() (interface{}, error) { return c.Remove(ctx, "a/*1", query) },
+		"Remove proplist": func() (interface{}, error) { return c.Remove(ctx, "a/*1", proplist) },
+	}
+	for name, call := range calls {
+		_, err := call()
+		require.Error(t, err, name)
+		assert.Contains(t, err.Error(), "not supported", name)
+	}
+	assert.Zero(t, requests.Load())
+
+	// An option that carries nothing drops nothing.
+	_, err := c.Remove(ctx, "a/*1", WithProplist(), WithQuery(), WithFilter(nil))
+	require.NoError(t, err)
+}
+
+func TestClient_HostSchemeParsing(t *testing.T) {
+	tests := map[string]string{
+		"HTTPS://10.0.0.1":     "https://10.0.0.1/rest/ip",
+		"Http://10.0.0.1":      "http://10.0.0.1/rest/ip",
+		"httpsgw.local":        "http://httpsgw.local/rest/ip",
+		"https://10.0.0.1/":    "https://10.0.0.1/rest/ip",
+		"10.0.0.1/":            "http://10.0.0.1/rest/ip",
+		"https://gw/router-1/": "https://gw/router-1/rest/ip",
+	}
+	for host, want := range tests {
+		assert.Equal(t, want, NewClient(host, "", "").buildURL("ip", nil), host)
+	}
+}
+
+func TestClient_ZeroValueReturnsError(t *testing.T) {
+	var client Client
+
+	_, err := client.Print(context.Background(), "ip/address")
+
+	assert.ErrorContains(t, err, "no Host in request URL")
+}
+
+func TestClient_ReusesConnectionAcrossClients(t *testing.T) {
+	for _, useTLS := range []bool{false, true} {
+		server, conns, requests := countingServer(t, useTLS, jsonHandler(200, map[string]string{"ok": "true"}))
+
+		for range 10 {
+			c := NewClient(server.URL, "admin", "secret", WithInsecureSkipVerify(true))
+			_, err := c.Print(context.Background(), "ip/address")
+			require.NoError(t, err)
+		}
+		assert.Equal(t, int32(10), requests.Load())
+		assert.Equal(t, int32(1), conns.Load(), "tls=%v", useTLS)
+	}
+}
+
+func TestClient_PlainHTTPIgnoresReplacedDefaultTransport(t *testing.T) {
+	server, _, _ := countingServer(t, false, jsonHandler(200, map[string]string{"ok": "true"}))
+	c := NewClient(server.URL, "admin", "secret")
+
+	original := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = original })
+	var wrapped atomic.Int32
+	http.DefaultTransport = roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+		wrapped.Add(1)
+		return original.RoundTrip(r)
+	})
+
+	_, err := c.Print(context.Background(), "ip/address")
+
+	require.NoError(t, err)
+	assert.Zero(t, wrapped.Load())
+}
+
+func TestClient_RawNames(t *testing.T) {
+	var path string
+	server, _, requests := countingServer(t, false, func(w http.ResponseWriter, r *http.Request) {
+		path = r.URL.Path
+		jsonHandler(200, map[string]string{"ok": "true"})(w, r)
+	})
+	c := NewClient(server.URL, "admin", "secret")
+
+	for _, name := range []string{"my if", "lan:1 [a]", "kantor-é", "*1A"} {
+		_, err := c.Print(context.Background(), "interface/"+name)
+
+		require.NoError(t, err, name)
+		assert.Equal(t, "/rest/interface/"+name, path)
+	}
+
+	assert.Equal(t, int32(4), requests.Load())
 }

@@ -22,9 +22,8 @@ import (
 
 func main() {
     // Create a client (credentials are stored, reused for every request)
-    client := rest.NewClient("https://192.168.88.1", "admin", "password",
-        rest.WithInsecureSkipVerify(true), // for self-signed certificates
-    )
+    // The router certificate is verified (see TLS_SETUP.md)
+    client := rest.NewClient("https://192.168.88.1", "admin", "password")
 
     ctx := context.Background()
 
@@ -46,6 +45,14 @@ func main() {
 }
 ```
 
+## Router requirements
+
+- The user's group needs the `api` and `rest-api` policies.
+- RouterOS ends a REST request after 60 seconds and answers with a
+  `Session closed` error. A longer client timeout does not change this limit, so
+  give a command that runs continuously an end, such as a `count` or `duration`
+  argument.
+
 ## Host and protocol
 
 The scheme in the host decides the protocol:
@@ -56,7 +63,8 @@ The scheme in the host decides the protocol:
 | `"192.168.88.1"` or `"http://192.168.88.1"` | `http://192.168.88.1/rest/...` (port 80) |
 | `"https://192.168.88.1:8443"` | a custom port |
 
-`WithInsecureSkipVerify` only matters for `https://` hosts.
+`WithInsecureSkipVerify` only matters for `https://` hosts. It accepts any
+certificate, so use it for testing only.
 
 If the HTTPS handshake fails, for example because the router's `www-ssl`
 service has no certificate, the call returns the handshake error. Set up a
@@ -66,7 +74,18 @@ certificate as described in [TLS_SETUP.md](TLS_SETUP.md).
 HTTP instead. The retry sends the credentials and the request unencrypted, so
 use it only on a trusted network. Before v0.5.0 this retry was always on.
 
-The client keeps no connection state and is safe for concurrent use.
+A client is safe for concurrent use. Connections to the router are reused, also
+between clients. Built-in clients share a copy of `http.DefaultTransport`, made
+on first use. The built-in client refuses a redirect from `https` to `http`. A
+client passed to `WithHTTPClient` is used unchanged.
+
+## Proxies
+
+`https://` requests use the proxy from the environment (`HTTPS_PROXY`,
+`NO_PROXY`). Plain HTTP requests are sent directly to the router: `HTTP_PROXY`
+is ignored and a wrapper set on `http.DefaultTransport` is not used, because a
+proxy would receive the password. To send plain HTTP through a proxy, pass your
+own client to `WithHTTPClient`.
 
 ## Client Options
 
@@ -74,8 +93,9 @@ Configure the client when calling `rest.NewClient()`:
 
 ```go
 client := rest.NewClient(host, username, password,
-    rest.WithInsecureSkipVerify(true),        // skip TLS cert verification (self-signed)
+    rest.WithInsecureSkipVerify(true),        // testing only: accept any certificate
     rest.WithTimeout(30 * time.Second),       // HTTP client timeout
+    rest.WithMaxResponseSize(8 << 20),        // response body limit in bytes
     rest.WithHTTPClient(customHTTPClient),    // use your own *http.Client
     rest.WithHTTPFallback(true),              // retry over HTTP if HTTPS fails (unsafe)
 )
@@ -84,7 +104,8 @@ client := rest.NewClient(host, username, password,
 | Option | Description | Default |
 |---|---|---|
 | `WithInsecureSkipVerify(bool)` | Skip TLS certificate verification | `false` (secure) |
-| `WithTimeout(time.Duration)` | HTTP client timeout | No timeout |
+| `WithTimeout(time.Duration)` | HTTP client timeout. `0` disables it | 90 seconds |
+| `WithMaxResponseSize(int64)` | Largest response body read, for success and error responses. A larger body is an error matching `rest.ErrResponseTooLarge`. `0` removes the limit | 64 MiB |
 | `WithHTTPClient(*http.Client)` | Override the entire HTTP client | Auto-created |
 | `WithHTTPFallback(bool)` | Retry over plain HTTP when the HTTPS handshake fails. Sends credentials unencrypted | `false` |
 
@@ -250,6 +271,32 @@ RouterOS returns structured JSON errors:
 | `WithProplist("a", "b")` | GET, POST | Limit returned properties |
 | `WithQuery("k=v", "#\|")` | POST only | Complex stack-based filtering |
 | `WithFilter(map[string]string{...})` | GET only | URL query parameter filtering |
+
+An option that the method does not support is an error, and no request is sent:
+`WithQuery` works only with `Run`, `WithFilter` only with `Print`, and
+`WithProplist` with both. `Add`, `Set` and `Remove` accept no options.
+
+A successful response with an empty body returns `nil, nil`.
+
+## URL encoding
+
+A command is the URL path below `/rest`.
+
+| In the command | Sent to the router |
+|---|---|
+| `*` or `%2A` | a literal `*`, because the router does not decode `%2A` |
+| A space, or another character a path cannot hold | percent-encoded (`a b` becomes `a%20b`) |
+| A valid escape such as `%2F` | unchanged |
+
+These are errors, returned before any request is sent: `?`, `#`, an invalid
+escape such as `%zz`, and a `..` segment, also when encoded (`%2e%2e`,
+`a%2F..`). Use `WithFilter` or `WithQuery` instead of a query string.
+
+Write a literal `%`, `?` or `#` in a name as `%25`, `%3F` or `%23`, or address
+the record by its `.id`.
+
+In `WithFilter` and `WithProplist` values, `*` is sent literally and a space as
+`%20`. Other reserved characters are percent-encoded.
 
 ## Decoding Responses
 
