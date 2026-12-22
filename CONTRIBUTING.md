@@ -50,11 +50,11 @@ make check
 Follow [Conventional Commits](https://www.conventionalcommits.org/):
 
 ```
-feat(rest): add support for new feature
-fix(api): resolve connection timeout issue
-docs: update README with new examples
-test: add missing edge case tests
-chore: update dependencies
+feat(api): add WithReconnect
+fix(rest): keep large integers in POST payloads
+docs: add a CA pool example for rest
+test(api): cover a !fatal reply during login
+chore(deps): bump testify to v1.12.1
 refactor(api/proto): simplify length encoding
 ```
 
@@ -120,14 +120,7 @@ go run ./example/rest/query/
 
 To test TLS connections, certificates must be configured on the router. See the [TLS/SSL Setup Guide](docs/TLS_SETUP.md) for step-by-step instructions.
 
-### Verified Platforms
-
-| RouterOS | Device | API | API-SSL | REST | REST HTTPS |
-|---|---|:-:|:-:|:-:|:-:|
-| 7.15 (stable) | CHR x86_64 | Yes | Yes | Yes | Yes |
-| 6.49.19 (long-term) | x86 | Yes | Yes | N/A | N/A |
-| 7.25.3 | CHR arm64 | Yes | Yes | - | - |
-| 6.49.24 | CHR x86_64 | Yes | - | N/A | N/A |
+Tested RouterOS versions are listed in the [README](README.md#tested-on).
 
 A free [Cloud Hosted Router](https://manual.mikrotik.com/docs/getting-started/installation-and-upgrade/install/chr-installation/) image in QEMU or VirtualBox is enough for most testing.
 

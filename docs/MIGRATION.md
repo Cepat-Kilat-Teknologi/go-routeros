@@ -90,13 +90,11 @@ result, err := client.Remove(ctx, "ip/address/*1")
 
 What else changed:
 
-- Credentials stored once in the client (not passed on every call)
-- `WithInsecureSkipVerify` for self-signed certificates
-- `WithProplist` to fetch only the properties you need
-- `WithQuery` and `WithFilter` for filtering
-- Structured error types (`*rest.APIError`)
-- New `api` package for v6 support
-- TLS support for both API Protocol and REST API
-- Context support for cancellation and timeouts
-- `api.WithReconnect` to keep one client across router reboots and dropped links
-- `api.WithMaxInFlight` and `api.WithCancelTimeout` to run thousands of goroutines on one client without flooding the router
+- Credentials are set once on the client.
+- Errors from the router are `*rest.APIError`.
+- `WithProplist`, `WithQuery` and `WithFilter` select properties and rows.
+- `WithInsecureSkipVerify` turns off certificate and hostname verification, so
+  any server is accepted. Use it for testing only. For a router with a
+  self-signed certificate,
+  [trust its CA with a certificate pool](TLS_SETUP.md#verifying-the-routers-certificate).
+- For RouterOS v6, use the `api` package.

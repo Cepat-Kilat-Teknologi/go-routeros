@@ -54,6 +54,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `api`: a `Listen` command could still count as pending for a moment after its `Chan` closed.
 - `api/proto`: a corrupt length prefix can no longer make the reader allocate gigabytes or panic on 32-bit platforms.
 
+### Documentation
+
+- The `rest` examples verify the router's certificate unless `ROUTEROS_INSECURE_SKIP_VERIFY=true`.
+- The examples that change the router take the interface from `ROUTEROS_INTERFACE` and skip the change without it.
+- Documented the user group policies and the certificate that `api-ssl` needs.
+
 ## [0.7.0] - 2026-12-18
 
 ### Added
