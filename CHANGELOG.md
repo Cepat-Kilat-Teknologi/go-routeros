@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-23
+
+This release changes behavior in both `rest` and `api`. Read the entries marked **Breaking** before you upgrade.
+
 ### Security
 
 - The minimum Go version is now 1.26.12, which fixes standard library vulnerabilities reachable from this module.
@@ -29,13 +33,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** `rest`: plain HTTP requests ignore `HTTP_PROXY` and no longer go through `http.DefaultTransport`, so a proxy cannot receive the password and a wrapper set there is not used. Use `WithHTTPClient` for a proxy.
 - **Breaking:** `rest` methods return an error for an option they cannot apply instead of dropping it: `WithQuery` outside `Run`, `WithFilter` outside `Print`, and `WithProplist` on `Add`, `Set` and `Remove`.
 - `rest`: clients for `https://` hosts now use the proxy from the environment (`HTTPS_PROXY`, `NO_PROXY`) and may negotiate HTTP/2.
-- `api`: a `Listen` stream queues at most 10000 unreceived replies by default; before, the queue had no limit. A stream that fills it is canceled, the queued replies are still delivered, and `Err` matches `ErrListenOverflow`. `WithListenBuffer(0)` removes the limit.
-- `api`: `ListenReply.Cancel` sends `/cancel` even if the context passed to it has ended, and can take up to 6 seconds (a 5 second bound plus the 1 second write grace). The 5 seconds include waiting for other commands to finish writing, so a long write by another command can make `Cancel` close the shared connection. Once you call `Cancel`, replies not yet in the `Chan` buffer are discarded.
-- `api`: a command whose context ends while it is being written gets 1 second to finish the write before the connection is closed, so a call can return up to 1 second after its deadline. A command whose context has already ended writes nothing.
-- `api`: if the reply has arrived by the time the context is seen to have ended, the call returns the reply.
-- `api`: login succeeds only on `!done`. Any other answer is an error.
-- `api`: an empty command or query word returns an error and nothing is sent. Such a word ended the sentence early, and the router read the words after it as a new command.
-- `api` and `api/proto`: a word longer than 16 MiB, or a length prefix from `0xF1` to `0xF7`, is now a read error.
+- **Breaking:** `api`: a `Listen` stream queues at most 10000 unreceived replies by default; before, the queue had no limit. A stream that fills it is canceled, the queued replies are still delivered, and `Err` matches `ErrListenOverflow`. `WithListenBuffer(0)` removes the limit.
+- **Breaking:** `api`: `ListenReply.Cancel` sends `/cancel` even if the context passed to it has ended, and can take up to 6 seconds (a 5 second bound plus the 1 second write grace). The 5 seconds include waiting for other commands to finish writing, so a long write by another command can make `Cancel` close the shared connection. Once you call `Cancel`, replies not yet in the `Chan` buffer are discarded.
+- **Breaking:** `api`: a command whose context ends while it is being written gets 1 second to finish the write before the connection is closed, so a call can return up to 1 second after its deadline. A command whose context has already ended writes nothing.
+- **Breaking:** `api`: if the reply has arrived by the time the context is seen to have ended, the call returns the reply.
+- **Breaking:** `api`: login succeeds only on `!done`. Any other answer is an error.
+- **Breaking:** `api`: an empty command or query word returns an error and nothing is sent. Such a word ended the sentence early, and the router read the words after it as a new command.
+- **Breaking:** `api` and `api/proto`: a word longer than 16 MiB, or a length prefix from `0xF1` to `0xF7`, is now a read error.
 
 ### Fixed
 
@@ -221,7 +225,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 100% test coverage across all packages
 - golangci-lint integration
 
-[Unreleased]: https://github.com/Cepat-Kilat-Teknologi/go-routeros/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/Cepat-Kilat-Teknologi/go-routeros/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/Cepat-Kilat-Teknologi/go-routeros/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/Cepat-Kilat-Teknologi/go-routeros/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/Cepat-Kilat-Teknologi/go-routeros/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/Cepat-Kilat-Teknologi/go-routeros/compare/v0.4.0...v0.5.0
