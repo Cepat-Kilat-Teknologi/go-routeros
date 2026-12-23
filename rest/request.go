@@ -60,18 +60,30 @@ func closeResponseBody(body io.ReadCloser) {
 	_ = body.Close()
 }
 
-// sharedTransports builds one transport per certificate verification mode, on
-// first use. Sharing them lets short-lived clients reuse connections.
-var sharedTransports = map[bool]func() *http.Transport{
-	false: sync.OnceValue(func() *http.Transport { return newTransport(false) }),
-	true:  sync.OnceValue(func() *http.Transport { return newTransport(true) }),
+// sharedTransports holds one transport per transportKey, built on first use.
+// Sharing them lets short-lived clients reuse connections, and makes the
+// connection limit apply to a router rather than to one Client.
+var sharedTransports sync.Map // transportKey -> *http.Transport
+
+type transportKey struct {
+	insecureSkipVerify bool
+	maxConnsPerHost    int
+}
+
+func sharedTransport(insecureSkipVerify bool, maxConnsPerHost int) *http.Transport {
+	key := transportKey{insecureSkipVerify, maxConnsPerHost}
+	transport, ok := sharedTransports.Load(key)
+	if !ok {
+		transport, _ = sharedTransports.LoadOrStore(key, newTransport(insecureSkipVerify, maxConnsPerHost))
+	}
+	return transport.(*http.Transport)
 }
 
 // newTransport returns a copy of http.DefaultTransport with the given
-// InsecureSkipVerify setting (for self-signed certificates). If
-// DefaultTransport was replaced by another type, it starts from the same dial
-// and idle timeouts as the standard one.
-func newTransport(insecureSkipVerify bool) *http.Transport {
+// InsecureSkipVerify setting (for self-signed certificates) and connection
+// limit. If DefaultTransport was replaced by another type, it starts from the
+// same dial and idle timeouts as the standard one.
+func newTransport(insecureSkipVerify bool, maxConnsPerHost int) *http.Transport {
 	var transport *http.Transport
 	if base, ok := http.DefaultTransport.(*http.Transport); ok {
 		transport = base.Clone()
@@ -91,6 +103,11 @@ func newTransport(insecureSkipVerify bool) *http.Transport {
 	}
 	transport.TLSClientConfig.InsecureSkipVerify = insecureSkipVerify
 	transport.Proxy = httpsOnly(transport.Proxy)
+	transport.MaxConnsPerHost = maxConnsPerHost
+	if maxConnsPerHost > 0 {
+		// Keep the connections of one burst for the next.
+		transport.MaxIdleConnsPerHost = maxConnsPerHost
+	}
 	return transport
 }
 
@@ -110,9 +127,9 @@ func httpsOnly(proxy func(*http.Request) (*url.URL, error)) func(*http.Request) 
 
 // createHTTPClient creates the client's http.Client, which uses a shared
 // transport and refuses redirects from https to http.
-func createHTTPClient(insecureSkipVerify bool, timeout time.Duration) *http.Client {
+func createHTTPClient(insecureSkipVerify bool, maxConnsPerHost int, timeout time.Duration) *http.Client {
 	return &http.Client{
-		Transport:     sharedTransports[insecureSkipVerify](),
+		Transport:     sharedTransport(insecureSkipVerify, maxConnsPerHost),
 		Timeout:       timeout,
 		CheckRedirect: checkRedirect,
 	}

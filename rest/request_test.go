@@ -66,7 +66,7 @@ func TestCreateRequestBody(t *testing.T) {
 
 func TestCreateHTTPClient(t *testing.T) {
 	for _, insecure := range []bool{false, true} {
-		client := createHTTPClient(insecure, 15*time.Second)
+		client := createHTTPClient(insecure, 8, 15*time.Second)
 		transport := client.Transport.(*http.Transport)
 		assert.Equal(t, insecure, transport.TLSClientConfig.InsecureSkipVerify)
 		assert.NotNil(t, transport.Proxy)
@@ -74,8 +74,9 @@ func TestCreateHTTPClient(t *testing.T) {
 		assert.Equal(t, 15*time.Second, client.Timeout)
 		assert.NotNil(t, client.CheckRedirect)
 
-		assert.Same(t, transport, createHTTPClient(insecure, 0).Transport)
-		assert.NotSame(t, transport, createHTTPClient(!insecure, 0).Transport)
+		assert.Same(t, transport, createHTTPClient(insecure, 8, 0).Transport)
+		assert.NotSame(t, transport, createHTTPClient(!insecure, 8, 0).Transport)
+		assert.NotSame(t, transport, createHTTPClient(insecure, 4, 0).Transport)
 	}
 }
 
@@ -88,7 +89,7 @@ func TestNewTransport_ReplacedDefaultTransport(t *testing.T) {
 	t.Cleanup(func() { http.DefaultTransport = original })
 	http.DefaultTransport = roundTripperFunc(original.RoundTrip)
 
-	transport := newTransport(true)
+	transport := newTransport(true, 0)
 	assert.True(t, transport.TLSClientConfig.InsecureSkipVerify)
 	assert.NotNil(t, transport.Proxy)
 	assert.NotNil(t, transport.DialContext)

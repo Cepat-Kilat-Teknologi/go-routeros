@@ -50,7 +50,7 @@ func TestNewTransport_ProxiesHTTPSOnly(t *testing.T) {
 	base := original.(*http.Transport).Clone()
 	base.Proxy = http.ProxyURL(&url.URL{Scheme: "http", Host: "proxy.invalid:3128"})
 	http.DefaultTransport = base
-	transport := newTransport(false)
+	transport := newTransport(false, 0)
 
 	proxyFor := func(rawURL string) *url.URL {
 		req, err := http.NewRequest(http.MethodGet, rawURL, http.NoBody)
@@ -63,5 +63,5 @@ func TestNewTransport_ProxiesHTTPSOnly(t *testing.T) {
 	assert.Equal(t, "proxy.invalid:3128", proxyFor("https://router.invalid/rest/ip/address").Host)
 
 	base.Proxy = nil
-	assert.Nil(t, newTransport(false).Proxy)
+	assert.Nil(t, newTransport(false, 0).Proxy)
 }
