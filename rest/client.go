@@ -51,8 +51,8 @@ type Client struct {
 
 // NewClient creates a new RouterOS REST API client.
 // The host can be an IP address, hostname, or URL with scheme:
-//   - "192.168.88.1" — uses HTTP by default
-//   - "https://192.168.88.1" — uses HTTPS
+//   - "192.168.88.1": uses HTTP by default
+//   - "https://192.168.88.1": uses HTTPS
 //
 // Plain HTTP requests are sent directly to the host: HTTP_PROXY is ignored and
 // a wrapper set on http.DefaultTransport is not used, because a proxy would

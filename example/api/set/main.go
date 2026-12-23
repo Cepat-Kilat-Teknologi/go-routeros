@@ -61,7 +61,7 @@ func main() {
 			re.Map[".id"], re.Map["address"], re.Map["comment"])
 	}
 
-	// Clean up — remove the record
+	// Clean up: remove the record
 	_, err = client.Remove(ctx, "/ip/address", id)
 	if err != nil {
 		log.Fatal(err)

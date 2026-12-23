@@ -17,7 +17,7 @@ func main() {
 	)
 	ctx := context.Background()
 
-	// Run with query — find interfaces that are ether OR vlan type
+	// Run with query: find interfaces that are ether OR vlan type
 	result, err := client.Run(ctx, "interface/print", nil,
 		rest.WithProplist("name", "type"),
 		rest.WithQuery("type=ether", "type=vlan", "#|"),

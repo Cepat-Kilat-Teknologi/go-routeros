@@ -799,7 +799,7 @@ func TestDial_LoginTimeout(t *testing.T) {
 			return
 		}
 		defer conn.Close()
-		// Read login sentence but never respond — simulate a hanging login
+		// Read login sentence but never respond: simulate a hanging login
 		r := proto.NewReader(conn)
 		r.ReadSentence()
 		time.Sleep(5 * time.Second)
@@ -820,7 +820,7 @@ func TestClient_ContextCancel(t *testing.T) {
 	go func() {
 		defer srv.close()
 		srv.handleLogin()
-		// Don't respond — simulate a hanging request
+		// Don't respond: simulate a hanging request
 		// The context cancel should unblock the client
 	}()
 

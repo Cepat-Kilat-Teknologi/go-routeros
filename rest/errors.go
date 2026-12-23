@@ -12,9 +12,10 @@ import (
 //
 //	{"error": 404, "message": "Not Found", "detail": "no such command or directory"}
 //
-// Use type assertion to access error details:
+// Use [errors.As] to access error details:
 //
-//	if apiErr, ok := err.(*rest.APIError); ok {
+//	var apiErr *rest.APIError
+//	if errors.As(err, &apiErr) {
 //	    fmt.Printf("Status: %d, Message: %s\n", apiErr.StatusCode, apiErr.Message)
 //	}
 type APIError struct {

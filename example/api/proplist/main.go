@@ -17,7 +17,7 @@ func main() {
 
 	ctx := context.Background()
 
-	// Print with proplist — only return specific fields
+	// Print with proplist: only return specific fields
 	// This improves performance by skipping slow-access properties
 	reply, err := client.Print(ctx, "/ip/address",
 		api.WithProplist("address", "interface", "disabled"),

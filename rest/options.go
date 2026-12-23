@@ -40,9 +40,9 @@ func WithProplist(props ...string) RequestOption {
 
 // WithQuery sets the query stack for complex filtering via POST requests.
 // Query uses a stack-based logic system with operators:
-//   - "#|" — OR (pop two values, push result)
-//   - "#!" — NOT (pop one value, push result)
-//   - "#&" — AND (pop two values, push result)
+//   - "#|": OR (pop two values, push result)
+//   - "#!": NOT (pop one value, push result)
+//   - "#&": AND (pop two values, push result)
 //
 // Example:
 //
@@ -122,7 +122,7 @@ func buildURLQuery(opts *requestOptions) url.Values {
 // If the payload contains existing JSON, the options are merged into it.
 // If the payload is nil/empty, a new JSON object is created with just the options.
 func mergePayloadWithOptions(payload []byte, opts *requestOptions) ([]byte, error) {
-	// No options to merge — return payload as-is.
+	// No options to merge: return payload as-is.
 	if len(opts.proplist) == 0 && len(opts.query) == 0 {
 		return payload, nil
 	}

@@ -38,7 +38,7 @@ func main() {
 	ctx := context.Background()
 
 	// =========================================
-	// Auth — decode response to typed struct
+	// Auth: decode response to typed struct
 	// =========================================
 	info, err := client.Auth(ctx)
 	if err != nil {
@@ -54,7 +54,7 @@ func main() {
 		resource.BoardName, resource.Version, resource.Platform)
 
 	// =========================================
-	// Print — decode array response
+	// Print: decode array response
 	// =========================================
 	result, err := client.Print(ctx, "ip/address")
 	if err != nil {
@@ -78,7 +78,7 @@ func main() {
 	}
 
 	// =========================================
-	// Add — create a new record
+	// Add: create a new record
 	// =========================================
 	payload, _ := json.Marshal(map[string]string{
 		"address":   "10.0.0.1/24",
@@ -97,7 +97,7 @@ func main() {
 	fmt.Println("Added ID:", created.ID)
 
 	// =========================================
-	// Remove — delete by ID
+	// Remove: delete by ID
 	// =========================================
 	_, err = client.Remove(ctx, "ip/address/"+created.ID)
 	if err != nil {

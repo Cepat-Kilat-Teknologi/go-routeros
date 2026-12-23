@@ -159,9 +159,9 @@ The client itself has no limit on how many commands share a connection, but
 routers do. In our tests, RouterOS 6 sometimes stopped answering a
 connection that had many commands queued on it: at 600 and 800, and now and
 then at 200, or at 100 under heavy writes. It stopped sending replies but
-left the connection open and reported no error. RouterOS 7 handled 2000 at once and closed the
-connection at 3000 and above. The same happened with a bare connection that
-does not use this client, so it is router behavior.
+left the connection open and reported no error. RouterOS 7 handled 2000 at
+once and closed the connection at 3000 and above. The same happened with a
+bare connection that does not use this client, so it is router behavior.
 
 With a limit of 50, RouterOS 6 kept answering in every test, reads and
 writes alike, and throughput was the same as with higher limits: the router
@@ -331,8 +331,8 @@ fmt.Println("Created record ID:", id)
 
 ```go
 _, err := client.Set(ctx, "/ip/address", map[string]string{
-    ".id":     "*1",
-    "comment": "Updated via API",
+    ".id":      "*1",
+    "comment":  "Updated via API",
     "disabled": "yes",
 })
 ```

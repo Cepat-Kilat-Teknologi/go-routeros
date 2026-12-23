@@ -34,7 +34,7 @@ go-routeros/
 │   ├── options.go        WithProplist, WithQuery, WithFilter
 │   ├── request.go        HTTP request building and sending
 │   ├── path.go           Command escaping and validation
-│   ├── limit.go          Timeout and response size limits
+│   ├── limit.go          Timeout and response size limits, ErrResponseTooLarge
 │   ├── protocol.go       http/https selection, TLS fallback
 │   ├── errors.go         APIError
 │   └── constant.go       Constants
@@ -177,4 +177,5 @@ the attribute list and a map for lookups.
 - `golangci-lint` v2 with `.golangci.yml`; `make check` runs vet, lint and
   tests.
 - Conventional Commits in English, e.g. `feat(api): ...`, `docs: ...`.
-- No environment variables, servers or config files: this is a library.
+- No servers, config files or environment variables of its own: this is a library.
+  `rest` follows `HTTPS_PROXY` and `NO_PROXY` for `https://` hosts.

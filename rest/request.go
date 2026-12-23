@@ -211,7 +211,7 @@ func createRequest(
 }
 
 // retryTLSErrorRequest retries a failed HTTPS request over plain HTTP.
-// This handles routers where HTTPS is not properly configured — the client
+// This handles routers where HTTPS is not properly configured: the client
 // falls back to HTTP automatically instead of failing.
 func retryTLSErrorRequest(httpClient *http.Client, request *http.Request, config requestConfig) (
 	*http.Response, error,

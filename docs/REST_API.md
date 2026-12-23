@@ -122,7 +122,6 @@ client := rest.NewClient(host, username, password,
     rest.WithTimeout(30 * time.Second),       // HTTP client timeout
     rest.WithMaxResponseSize(8 << 20),        // response body limit in bytes
     rest.WithMaxConnsPerHost(16),             // connections open to one router
-    rest.WithHTTPClient(customHTTPClient),    // use your own *http.Client
     rest.WithHTTPFallback(true),              // retry over HTTP if HTTPS fails (unsafe)
 )
 ```
@@ -133,7 +132,7 @@ client := rest.NewClient(host, username, password,
 | `WithTimeout(time.Duration)` | HTTP client timeout. `0` disables it | 90 seconds |
 | `WithMaxResponseSize(int64)` | Largest response body read, for success and error responses. A larger body is an error matching `rest.ErrResponseTooLarge`. `0` removes the limit | 64 MiB |
 | `WithMaxConnsPerHost(int)` | Connections open to one router; further requests wait. `0` removes the limit | 8 |
-| `WithHTTPClient(*http.Client)` | Override the entire HTTP client | Auto-created |
+| `WithHTTPClient(*http.Client)` | Send requests with your own client. It replaces the built-in one, so `WithInsecureSkipVerify`, `WithTimeout` and `WithMaxConnsPerHost` have no effect | Built-in client |
 | `WithHTTPFallback(bool)` | Retry over plain HTTP when the HTTPS handshake fails. Sends credentials unencrypted | `false` |
 
 ## Retrieving Data (Print)
@@ -251,10 +250,10 @@ payload, _ := json.Marshal(map[string]string{
 })
 result, err := client.Run(ctx, "ping", payload)
 
-// Export config
+// Export the configuration to backup.rsc on the router
 payload, _ = json.Marshal(map[string]string{
-    "compact": "",
-    "file":    "backup.rsc",
+    "compact": "", // a flag without a value takes an empty string
+    "file":    "backup",
 })
 result, err = client.Run(ctx, "export", payload)
 ```
@@ -279,6 +278,19 @@ if err != nil {
 RouterOS returns structured JSON errors:
 ```json
 {"error": 404, "message": "Not Found", "detail": "no such command or directory"}
+```
+
+If the body of an error response is not JSON, `Message` holds the body as text.
+If the body is empty, `Message` is the HTTP status text.
+
+A response body over the size limit is an error matching
+`rest.ErrResponseTooLarge`, for success and error responses:
+
+```go
+if errors.Is(err, rest.ErrResponseTooLarge) {
+    // narrow the request with WithProplist or WithFilter,
+    // or raise the limit with WithMaxResponseSize
+}
 ```
 
 ## Methods Reference

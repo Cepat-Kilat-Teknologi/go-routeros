@@ -21,6 +21,12 @@ How to set up, test and submit changes to go-routeros.
 
 - Go 1.26.12 or later
 - Make (optional, for convenience commands)
+- [golangci-lint](https://golangci-lint.run/) v2
+- [lefthook](https://github.com/evilmartians/lefthook) and [gitleaks](https://github.com/gitleaks/gitleaks) (optional, for git hooks)
+
+Run `lefthook install` once to enable the hooks in `lefthook.yml`: `gofmt`,
+`go vet` and a gitleaks secret scan before each commit, and `go test ./...`
+before each push.
 
 ### Running Tests
 
@@ -61,7 +67,7 @@ refactor(api/proto): simplify length encoding
 ### Pull Request Process
 
 1. Run `make check`; it must pass
-2. Update documentation if needed
+2. Update documentation if needed, and add an entry under `[Unreleased]` in [CHANGELOG.md](CHANGELOG.md) for any change users will notice
 3. Add tests for new functionality (coverage must stay at 90% or more)
 4. Keep PRs focused: one feature or fix per PR
 5. Fill out the PR template
@@ -93,7 +99,19 @@ Unit tests run against mock servers. For integration testing against real Router
 
 ### Running Examples
 
-Update credentials in the example files, then run:
+The examples hold the router address, user and password in the code, except
+`api/tls` and `api/reconnect`: edit them before you run one. They also read two
+environment variables:
+
+| Variable | Used for |
+|---|---|
+| `ROUTEROS_INTERFACE` | Interface that `api/basic`, `api/set`, `api/error-handling` and `rest/basic` change. Without it they skip the change |
+| `ROUTEROS_INSECURE_SKIP_VERIFY` | `true` makes the REST examples accept any certificate (testing only) |
+
+`api/tls` takes `-addr` and `-ca` and logs in as `admin` with an empty
+password. `api/reconnect` takes `-addr`, `-user`, `-pass` and `-workers`.
+
+Some examples add, change and remove records. Run them against a test router.
 
 ```bash
 # API Protocol examples (works on v6 & v7)
