@@ -53,6 +53,14 @@ func main() {
   give a command that runs continuously an end, such as a `count` or `duration`
   argument.
 
+## Many requests at once over plain HTTP
+
+On a RouterOS 7.25.3 CHR under QEMU, 100 or more plain-HTTP requests started at
+the same time sometimes failed with `EOF`. A program that used only `net/http`
+failed the same way, and HTTPS did not fail. We do not know the cause and have
+not tested this on hardware. Use HTTPS, or limit how many requests you start at
+once.
+
 ## Host and protocol
 
 The scheme in the host decides the protocol:
@@ -127,7 +135,8 @@ result, err := client.Print(ctx, "interface/ether1")
 
 ## Filtering with Proplist
 
-Limit which properties are returned. This **improves performance** by skipping slow-access properties:
+Limit which properties are returned. Leaving out properties that are slow to
+read makes the request faster:
 
 ```go
 result, err := client.Print(ctx, "ip/address",
@@ -177,7 +186,7 @@ result, err := client.Run(ctx, "interface/print", nil,
 Query operators:
 - `#|`: OR (pop two values, push result)
 - `#!`: NOT (pop one value, push result)
-- `#&`: AND (implicit, pop two values, push result)
+- `#&`: AND (pop two values, push result)
 
 ## Creating Records (Add)
 
@@ -320,4 +329,4 @@ for _, addr := range addresses {
 }
 ```
 
-`Decode` marshals the result back to JSON and unmarshals it into your type, so you do not have to.
+`Decode` marshals the result back to JSON and unmarshals it into your type.

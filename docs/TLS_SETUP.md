@@ -7,7 +7,8 @@ The RouterOS user also needs the `api` policy for the `api` package, and the `ap
 This guide has been tested on:
 - **RouterOS 7.15 (stable)**: CHR x86_64
 - **RouterOS 6.49.19 (long-term)**: x86
-- **RouterOS 7.25.3**: CHR arm64 (API-SSL)
+- **RouterOS 7.25.3**: CHR arm64 (API-SSL and REST over HTTPS, RSA and ECDSA)
+- **RouterOS 6.49.24**: CHR x86_64 (API-SSL)
 
 ## Step 1: Generate a Self-Signed CA Certificate
 
@@ -103,6 +104,12 @@ client := rest.NewClient("https://192.168.88.1", "admin", "password",
 If the router's certificate comes from a CA your system already trusts, use
 `api.WithTLS(true)`, or a plain `rest.NewClient` with an `https://` host.
 
+Apple's [requirements for TLS server certificates](https://support.apple.com/103769)
+on macOS and iOS include a validity of 825 days or less. If you rely on the
+system trust store there, sign the server certificate with `days-valid=825`.
+Loading the CA into `RootCAs` as shown above works with the 3650 days used in
+this guide.
+
 ### Skipping verification (testing only)
 
 ```go
@@ -131,12 +138,13 @@ Once TLS works, disable the plaintext services:
 /ip service disable www
 ```
 
-For a faster handshake on RouterOS v7, use ECDSA keys in place of steps 1 and 2:
+On RouterOS v7 you can use ECDSA keys in place of steps 1 and 2. The curve goes
+in `key-size`:
 
 ```routeros
-/certificate add name=local-ca common-name=local-ca key-usage=key-cert-sign,crl-sign key-type=ecdsa curve=secp384r1 days-valid=3650
-/certificate sign local-ca
-/certificate add name=server common-name=server key-type=ecdsa curve=secp384r1 days-valid=3650 subject-alt-name=IP:192.168.88.1
+/certificate add name=local-ca common-name=local-ca key-usage=key-cert-sign,crl-sign key-size=secp384r1 days-valid=3650
+/certificate sign local-ca ca-crl-host=192.168.88.1
+/certificate add name=server common-name=server key-size=secp384r1 days-valid=3650 subject-alt-name=IP:192.168.88.1
 /certificate sign server ca=local-ca
 ```
 
@@ -146,6 +154,6 @@ For a faster handshake on RouterOS v7, use ECDSA keys in place of steps 1 and 2:
 /certificate print detail
 ```
 
-Expected flags:
-- CA certificate: `KLAT` (Key, Local, Authority, Trusted)
-- Server certificate: `KLA` or `KL` (Key, Local, Authority)
+Expected flags (the legend above the table names each letter):
+- CA certificate: `KLAT` (private key, CRL, authority, trusted)
+- Server certificate: `KLA` on 6.49.24, `KAI` on 7.25.3 (`I` is issued)

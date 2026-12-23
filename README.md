@@ -146,10 +146,10 @@ API reference: [pkg.go.dev](https://pkg.go.dev/github.com/Cepat-Kilat-Teknologi/
 |---|---|:-:|:-:|:-:|:-:|
 | 7.15 (stable) | CHR x86_64 | Yes | Yes | Yes | Yes |
 | 6.49.19 (long-term) | x86 | Yes | Yes | N/A | N/A |
-| 7.25.3 | CHR arm64 | Yes | Yes | - | - |
-| 6.49.24 | CHR x86_64 | Yes | - | N/A | N/A |
+| 7.25.3 | CHR arm64 | Yes | Yes | Yes | Yes |
+| 6.49.24 | CHR x86_64 | Yes | Yes | N/A | N/A |
 
-A dash means not tested. N/A: RouterOS v6 has no REST API. `WithReconnect` was tested on 7.25.3 and 6.49.24 (router rebooted under load) and on 6.49.19 (connections reset by a firewall rule). `WithMaxInFlight` and `WithCancelTimeout` were tested with 2000 goroutines on one client against all three.
+N/A: RouterOS v6 has no REST API. The example programs ran on 6.49.24 (API protocol) and 7.25.3 (API protocol and REST). `WithReconnect` was tested on 7.25.3 and 6.49.24 (router rebooted under load) and on 6.49.19 (connections reset by a firewall rule). `WithMaxInFlight` and `WithCancelTimeout` were tested with 2000 goroutines on one client against all three.
 
 ## Contributing
 

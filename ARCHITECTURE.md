@@ -33,6 +33,8 @@ go-routeros/
 │   ├── client.go         Client, NewClient, command methods, Decode
 │   ├── options.go        WithProplist, WithQuery, WithFilter
 │   ├── request.go        HTTP request building and sending
+│   ├── path.go           Command escaping and validation
+│   ├── limit.go          Timeout and response size limits
 │   ├── protocol.go       http/https selection, TLS fallback
 │   ├── errors.go         APIError
 │   └── constant.go       Constants

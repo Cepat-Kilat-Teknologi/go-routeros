@@ -157,10 +157,9 @@ new client to continue, or create the client with `WithReconnect`.
 
 The client itself has no limit on how many commands share a connection, but
 routers do. In our tests, RouterOS 6 sometimes stopped answering a
-connection once a few hundred commands were queued on it at the same time
-(600 and 800 sometimes stalled; with 200, and with 100 under heavy writes,
-it happened now and then). It stopped sending replies but left the
-connection open and reported no error. RouterOS 7 handled 2000 at once and closed the
+connection that had many commands queued on it: at 600 and 800, and now and
+then at 200, or at 100 under heavy writes. It stopped sending replies but
+left the connection open and reported no error. RouterOS 7 handled 2000 at once and closed the
 connection at 3000 and above. The same happened with a bare connection that
 does not use this client, so it is router behavior.
 
