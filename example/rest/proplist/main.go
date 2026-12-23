@@ -17,7 +17,7 @@ func main() {
 	)
 	ctx := context.Background()
 
-	// Print with proplist — only return address and interface fields
+	// Print with proplist: only return address and interface fields
 	result, err := client.Print(ctx, "ip/address",
 		rest.WithProplist("address", "interface"),
 	)

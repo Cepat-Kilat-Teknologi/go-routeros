@@ -38,14 +38,14 @@ func WithProplist(props ...string) RequestOption {
 // Users provide raw API Protocol query syntax including the "?" prefix.
 //
 // Query operators:
-//   - "?name" — push true if the item has the property
-//   - "?-name" — push true if the item does not have the property
-//   - "?name=x" — push true if property equals x ("?=name=x" is also accepted)
-//   - "?>key=value" — push true if property > value
-//   - "?<key=value" — push true if property < value
-//   - "?#|" — pop two, push OR result
-//   - "?#!" — pop one, push NOT result
-//   - "?#&" — pop two, push AND result
+//   - "?name": push true if the item has the property
+//   - "?-name": push true if the item does not have the property
+//   - "?name=x": push true if property equals x ("?=name=x" is also accepted)
+//   - "?>key=value": push true if property > value
+//   - "?<key=value": push true if property < value
+//   - "?#|": pop two, push OR result
+//   - "?#!": pop one, push NOT result
+//   - "?#&": pop two, push AND result
 //
 // Example:
 //

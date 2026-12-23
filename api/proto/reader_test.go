@@ -210,7 +210,7 @@ func TestReadSentence_ErrorWhileSkippingEmpty(t *testing.T) {
 	// First word is empty (zero-length), then EOF when trying to read next word
 	var buf bytes.Buffer
 	buf.WriteByte(0x00) // empty first word
-	// No more data — next readWord will hit EOF
+	// No more data: next readWord will hit EOF
 	r := NewReader(&buf)
 	_, err := r.ReadSentence()
 	assert.Error(t, err)

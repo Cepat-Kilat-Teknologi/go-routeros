@@ -17,7 +17,7 @@ func main() {
 	)
 	ctx := context.Background()
 
-	// Print with filter — only dynamic addresses
+	// Print with filter: only dynamic addresses
 	result, err := client.Print(ctx, "ip/address",
 		rest.WithFilter(map[string]string{
 			"dynamic": "true",
