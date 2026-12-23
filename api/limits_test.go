@@ -303,6 +303,10 @@ func TestCancelTimeout_CancelOnLostConnection(t *testing.T) {
 // drops connections and stalls on them in turn. Every call returns, the
 // router never sees more commands at once than the limit, no call waits
 // much past its own timeout, and the client ends up healthy.
+//
+// A starved process wakes goroutines late with no library code involved, so
+// the bound on each call allows for the lateness measured on plain deadlines
+// during the same run.
 func TestLimits_TwoThousandGoroutinesThroughDropsAndStalls(t *testing.T) {
 	const (
 		workers = 2000
@@ -321,7 +325,29 @@ func TestLimits_TwoThousandGoroutinesThroughDropsAndStalls(t *testing.T) {
 
 	stop := make(chan struct{})
 	var wg sync.WaitGroup
-	var ok, failed, late atomic.Int64
+	var ok, failed atomic.Int64
+	// The longest a call ran past its timeout, the longest a Cancel and drain
+	// took, and how late the process itself woke up from a plain deadline.
+	var overrun, cancelTook, stall maxDuration
+	const callTimeout = 300 * time.Millisecond
+	for range limit {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
+				start := time.Now()
+				<-ctx.Done()
+				stall.record(time.Since(start) - callTimeout)
+				cancel()
+			}
+		}()
+	}
 	for i := range workers {
 		wg.Add(1)
 		go func() {
@@ -332,31 +358,31 @@ func TestLimits_TwoThousandGoroutinesThroughDropsAndStalls(t *testing.T) {
 					return
 				default:
 				}
-				const callTimeout = 300 * time.Millisecond
 				ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
 				start := time.Now()
 				var err error
 				switch {
 				case i%100 == 0:
 					var l *ListenReply
-					if l, err = c.Listen(ctx, "/stream", nil); err == nil {
+					l, err = c.Listen(ctx, "/stream", nil)
+					overrun.record(time.Since(start) - callTimeout)
+					if err == nil {
 						time.Sleep(10 * time.Millisecond)
+						canceled := time.Now()
 						_ = l.Cancel(context.Background())
 						for range l.Chan() {
 						}
+						cancelTook.record(time.Since(canceled))
 						err = l.Err()
 					}
 				case i%2 == 0:
 					_, err = c.Print(ctx, "/slow")
+					overrun.record(time.Since(start) - callTimeout)
 				default:
 					_, err = c.Print(ctx, "/ip/address")
+					overrun.record(time.Since(start) - callTimeout)
 				}
 				cancel()
-				// A call may wait for a slot, a reconnect and its reply, but
-				// never much longer than its timeout plus the cancel timeout.
-				if time.Since(start) > callTimeout+time.Second {
-					late.Add(1)
-				}
 				if err != nil {
 					failed.Add(1)
 				} else {
@@ -395,7 +421,13 @@ func TestLimits_TwoThousandGoroutinesThroughDropsAndStalls(t *testing.T) {
 	t.Logf("%d calls ok, %d failed during drops and stalls, %d logins, %d reconnect hooks, max %d commands at once",
 		ok.Load(), failed.Load(), r.logins.Load(), hooks.Load(), r.maxOpen.Load())
 	assert.Positive(t, ok.Load())
-	assert.Zero(t, late.Load(), "calls that waited far past their timeout")
+	// A call may wait for a slot, a reconnect and its reply, but never much
+	// longer than its timeout plus the cancel timeout.
+	assert.LessOrEqual(t, overrun.load(), time.Second+stall.load(),
+		"a call waited far past its timeout")
+	// Cancel is bounded at 6s whatever the context says.
+	assert.LessOrEqual(t, cancelTook.load(), 7*time.Second+stall.load(),
+		"a Cancel took longer than its documented bound")
 	assert.LessOrEqual(t, r.maxOpen.Load(), int32(limit))
 	// Slots of canceled commands come back once the router answers the
 	// /cancel, which may be just after their callers returned.
@@ -420,3 +452,17 @@ func TestLimits_TwoThousandGoroutinesThroughDropsAndStalls(t *testing.T) {
 	assert.Zero(t, afterErr.Load())
 	assert.LessOrEqual(t, r.logins.Load()-before, int32(1))
 }
+
+// maxDuration keeps the largest duration recorded by concurrent goroutines.
+type maxDuration struct{ v atomic.Int64 }
+
+func (m *maxDuration) record(d time.Duration) {
+	for {
+		old := m.v.Load()
+		if int64(d) <= old || m.v.CompareAndSwap(old, int64(d)) {
+			return
+		}
+	}
+}
+
+func (m *maxDuration) load() time.Duration { return time.Duration(m.v.Load()) }
