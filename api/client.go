@@ -417,6 +417,12 @@ func dialSession(ctx context.Context, cfg *clientConfig, addr, username, passwor
 	// Clear the deadline after successful login so future commands aren't affected.
 	_ = conn.SetDeadline(time.Time{})
 
+	// A reconnect starts only once the loss of the connection is noticed,
+	// which takes a running reader.
+	if cfg.reconnect {
+		c.start()
+	}
+
 	return c, nil
 }
 
@@ -561,8 +567,9 @@ func unexpectedLoginReply(sen *proto.Sentence) error {
 	return fmt.Errorf("routeros: login: unexpected reply %.64q", sen.Word)
 }
 
-// start launches the reader goroutine. Login runs before it, reading the
-// connection directly, so the reader starts with the first command.
+// start launches the reader goroutine, once. Login runs before it, reading
+// the connection directly. Without WithReconnect the reader starts with the
+// first command.
 func (s *session) start() {
 	s.startOnce.Do(func() { go s.readLoop() })
 }

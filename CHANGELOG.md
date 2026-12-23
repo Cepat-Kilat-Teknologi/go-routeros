@@ -37,6 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `api`: with `WithReconnect`, a connection dropped before the first command is noticed, so that command runs on a new connection instead of failing with `connection closed`.
 - `rest`: connections are reused, also between clients, instead of a new one being opened for every HTTPS request.
 - `rest`: `Run` with a `null` payload and `WithProplist` or `WithQuery` no longer panics, and large integers in the payload keep their value.
 - `rest`: the host scheme is matched in any case, a host such as `httpsgw.local` is no longer treated as HTTPS, and a trailing slash no longer produces `//rest`.
@@ -59,6 +60,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `rest` examples verify the router's certificate unless `ROUTEROS_INSECURE_SKIP_VERIFY=true`.
 - The examples that change the router take the interface from `ROUTEROS_INTERFACE` and skip the change without it.
 - Documented the user group policies and the certificate that `api-ssl` needs.
+- TLS guide: the ECDSA commands failed on RouterOS 7.25.3 with `bad parameter key-type`. The curve now goes in `key-size`.
+- TLS guide: noted that macOS and iOS system trust rejects server certificates valid for more than 825 days.
 
 ## [0.7.0] - 2026-12-18
 
@@ -128,14 +131,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-#### New Features
-- `rest.Decode()` helper for typed response unmarshaling, eliminates manual JSON re-encode/decode pattern
+#### Features
+- `rest.Decode()` decodes a response into a typed struct without a manual JSON round trip
 - Login timeout for API Protocol: prevents hanging on unresponsive routers when `WithTimeout` is set
 
 #### TLS/SSL Documentation
-- Complete TLS/SSL certificate setup guide (`docs/TLS_SETUP.md`), CA generation, server cert, service assignment
+- TLS certificate setup guide (`docs/TLS_SETUP.md`): CA, server certificate, service assignment
 - Go code examples for TLS connections (API Protocol and REST API)
-- Security best practices: IP restriction, disabling plaintext services, CA export for client trust
+- Guide covers IP restrictions, disabling plaintext services and exporting the CA
 - ECDSA certificate alternative for RouterOS v7
 
 #### Documentation
@@ -144,9 +147,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `docs/API_PROTOCOL.md`: full API Protocol reference
 - `docs/TLS_SETUP.md`: RouterOS certificate setup guide
 - `docs/MIGRATION.md`: migration guide from routerosv7-restfull-api
-- Comprehensive inline code comments on all 14 source files (English US)
+- Code comments in US English on all 14 source files
 - Updated CONTRIBUTING.md with integration testing section
-- Updated SECURITY.md with TLS best practices
+- Added TLS advice to SECURITY.md
 
 #### Integration Testing
 - Verified all examples against real RouterOS devices:
@@ -206,7 +209,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `ParseWord` for API word parsing
 
 #### Documentation
-- Comprehensive README with both packages documented
+- README covering both packages
 - Usage examples for REST and API Protocol
 - Godoc example functions for pkg.go.dev
 - Thread safety documentation
