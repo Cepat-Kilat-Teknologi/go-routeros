@@ -37,6 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `api`: with `WithReconnect`, a connection dropped before the first command is noticed, so that command runs on a new connection instead of failing with `connection closed`.
 - `rest`: connections are reused, also between clients, instead of a new one being opened for every HTTPS request.
 - `rest`: `Run` with a `null` payload and `WithProplist` or `WithQuery` no longer panics, and large integers in the payload keep their value.
 - `rest`: the host scheme is matched in any case, a host such as `httpsgw.local` is no longer treated as HTTPS, and a trailing slash no longer produces `//rest`.

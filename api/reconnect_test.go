@@ -218,6 +218,30 @@ func dialRouter(t *testing.T, r *fakeRouter, opts ...ClientOption) *Client {
 	return c
 }
 
+// A connection dropped before any command is noticed too, so the first
+// command already runs on a new connection. The same holds for a connection
+// opened by a reconnect that drops before a command uses it.
+func TestReconnect_DropBeforeFirstCommand(t *testing.T) {
+	r := startRouter(t)
+	c, err := Dial(r.addr(), "admin", "", WithReconnect(true))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = c.Close() })
+	ctx := context.Background()
+
+	r.dropAll()
+	waitLost(t, c)
+
+	_, err = c.currentSession(ctx)
+	require.NoError(t, err)
+
+	r.dropAll()
+	waitLost(t, c)
+
+	_, err = c.Print(ctx, "/ip/address")
+	require.NoError(t, err)
+	assert.Equal(t, int32(3), r.logins.Load())
+}
+
 // After the router drops the connection, the next command logs in again,
 // the WithOnReconnect function runs, and later commands use the new connection.
 func TestReconnect_NextCommandDialsAgain(t *testing.T) {
