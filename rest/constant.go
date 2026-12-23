@@ -18,6 +18,11 @@ const (
 	tlsHandshakeTimeout = 10 * time.Second
 	maxIdleConns        = 100
 
+	// defaultMaxConnsPerHost is below the 20 sessions that the RouterOS www
+	// service accepts by default. Bursts of 32 and more connections failed
+	// with EOF on a 7.25.3 CHR.
+	defaultMaxConnsPerHost = 8
+
 	defaultTimeout         = 90 * time.Second
 	defaultMaxResponseSize = 64 << 20  // 64 MiB
 	maxDrain               = 256 << 10 // most bytes read before closing a body

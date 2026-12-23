@@ -17,12 +17,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - `api.WithListenBuffer` and `api.ErrListenOverflow`: limit on the replies a `Listen` stream queues for a slow receiver.
+- `rest.WithMaxConnsPerHost`: the number of connections open to one router.
 
 ### Changed
 
 - CI requires 90% test coverage in every package outside `example/`, not only in the total.
 - **Breaking:** `rest`: a command containing `?`, `#`, an invalid percent escape or a `..` segment (also encoded, such as `%2e%2e`) is rejected before any request is sent. Pass query strings with `WithFilter` or `WithQuery`.
 - **Breaking:** `rest`: requests now time out after 90 seconds instead of never. `WithTimeout(0)` disables the timeout.
+- **Breaking:** `rest`: at most 8 connections are open to one router, and further requests wait for a free one. Without a limit, bursts of 100 or more requests failed with `EOF` on a RouterOS 7.25.3 CHR under QEMU. `WithMaxConnsPerHost(0)` removes the limit.
 - **Breaking:** `rest`: response bodies are limited to 64 MiB. A larger body is an error matching `ErrResponseTooLarge`. Change the limit with the new `WithMaxResponseSize` option.
 - **Breaking:** `rest`: plain HTTP requests ignore `HTTP_PROXY` and no longer go through `http.DefaultTransport`, so a proxy cannot receive the password and a wrapper set there is not used. Use `WithHTTPClient` for a proxy.
 - **Breaking:** `rest` methods return an error for an option they cannot apply instead of dropping it: `WithQuery` outside `Run`, `WithFilter` outside `Print`, and `WithProplist` on `Add`, `Set` and `Remove`.

@@ -73,8 +73,9 @@ rest of the command and sends `*` literally, as do query values.
   into a caller's struct.
 - `NewClient` builds one `http.Client` that refuses redirects from https to
   http. It uses a transport shared by all clients with the same
-  `InsecureSkipVerify`, cloned from `http.DefaultTransport` on first use. Its
-  proxy setting applies to https requests only. A client given with
+  `InsecureSkipVerify` and connection limit (`WithMaxConnsPerHost`, 8 by
+  default), cloned from `http.DefaultTransport` on first use. Its proxy
+  setting applies to https requests only. A client given with
   `WithHTTPClient` is used as is.
 - The client is safe for concurrent use.
 

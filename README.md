@@ -23,6 +23,7 @@ Go client for [MikroTik RouterOS](https://mikrotik.com/): the **REST API** (Rout
 - `api.WithMaxInFlight` and `api.WithCancelTimeout` keep thousands of goroutines on one client safe on RouterOS 6, which can stop answering a flooded connection.
 - `Listen` streams `/interface/listen`, `/log/listen` or `/interface/monitor-traffic` on a channel. A consumer that falls 10,000 replies behind has its stream canceled with `api.ErrListenOverflow`; `api.WithListenBuffer` changes the limit.
 - `rest` requests time out after 90 seconds and responses are capped at 64 MiB; `rest.WithTimeout` and `rest.WithMaxResponseSize` change both.
+- `rest` opens at most 8 connections to a router and queues further requests; `rest.WithMaxConnsPerHost` changes the limit.
 - Tested against real routers and CHR (see [Tested on](#tested-on)).
 
 ## Install

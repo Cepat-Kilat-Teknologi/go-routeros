@@ -53,13 +53,30 @@ func main() {
   give a command that runs continuously an end, such as a `count` or `duration`
   argument.
 
-## Many requests at once over plain HTTP
+## Many requests at once
 
-On a RouterOS 7.25.3 CHR under QEMU, 100 or more plain-HTTP requests started at
-the same time sometimes failed with `EOF`. A program that used only `net/http`
-failed the same way, and HTTPS did not fail. We do not know the cause and have
-not tested this on hardware. Use HTTPS, or limit how many requests you start at
-once.
+The client opens at most 8 connections to one router. Further requests wait for
+a free connection, and the wait counts against their context and timeout.
+Clients with the same limit and certificate setting share those connections.
+
+The limit exists because of this measurement on a RouterOS 7.25.3 CHR under
+QEMU, with rounds of 100 and 200 requests started at once over plain HTTP:
+
+| Connections | Result |
+|---|---|
+| No limit | `EOF` errors, 62 in 2000 requests at 200 per round |
+| 32 and 64 | `EOF` errors |
+| 8 and 16 | No errors, also with two programs running at once |
+
+In a packet capture the router dropped data on new connections during the
+burst. QEMU's network stack did not send it again, and the router closed the
+idle connection 30 seconds later. An operating system's TCP stack retransmits,
+so on hardware we expect delays rather than errors. We have not tested that.
+
+Change the limit with `WithMaxConnsPerHost`; `0` removes it. A long-running
+command, such as a ping, holds a connection until it ends. The router's `www`
+and `www-ssl` services accept 20 sessions each by default
+(`/ip/service`, `max-sessions`), counting every program that talks to it.
 
 ## Host and protocol
 
@@ -104,6 +121,7 @@ client := rest.NewClient(host, username, password,
     rest.WithInsecureSkipVerify(true),        // testing only: accept any certificate
     rest.WithTimeout(30 * time.Second),       // HTTP client timeout
     rest.WithMaxResponseSize(8 << 20),        // response body limit in bytes
+    rest.WithMaxConnsPerHost(16),             // connections open to one router
     rest.WithHTTPClient(customHTTPClient),    // use your own *http.Client
     rest.WithHTTPFallback(true),              // retry over HTTP if HTTPS fails (unsafe)
 )
@@ -114,6 +132,7 @@ client := rest.NewClient(host, username, password,
 | `WithInsecureSkipVerify(bool)` | Skip TLS certificate verification | `false` (secure) |
 | `WithTimeout(time.Duration)` | HTTP client timeout. `0` disables it | 90 seconds |
 | `WithMaxResponseSize(int64)` | Largest response body read, for success and error responses. A larger body is an error matching `rest.ErrResponseTooLarge`. `0` removes the limit | 64 MiB |
+| `WithMaxConnsPerHost(int)` | Connections open to one router; further requests wait. `0` removes the limit | 8 |
 | `WithHTTPClient(*http.Client)` | Override the entire HTTP client | Auto-created |
 | `WithHTTPFallback(bool)` | Retry over plain HTTP when the HTTPS handshake fails. Sends credentials unencrypted | `false` |
 

@@ -46,6 +46,7 @@ type Client struct {
 	httpClient         *http.Client  // built by NewClient unless set by WithHTTPClient
 	httpFallback       bool          // retry over plain HTTP when the HTTPS handshake fails
 	maxResponseSize    int64
+	maxConnsPerHost    int // zero for no limit
 }
 
 // NewClient creates a new RouterOS REST API client.
@@ -56,6 +57,9 @@ type Client struct {
 // Plain HTTP requests are sent directly to the host: HTTP_PROXY is ignored and
 // a wrapper set on http.DefaultTransport is not used, because a proxy would
 // receive the password. To use a proxy, pass a client to [WithHTTPClient].
+//
+// At most 8 connections are open to one router, so further requests wait for a
+// free one (see [WithMaxConnsPerHost]).
 //
 // Requests time out after 90 seconds (see [WithTimeout]) and response bodies
 // are limited to 64 MiB (see [WithMaxResponseSize]).
@@ -75,6 +79,7 @@ func NewClient(host, username, password string, opts ...ClientOption) *Client {
 
 		timeout:         defaultTimeout,
 		maxResponseSize: defaultMaxResponseSize,
+		maxConnsPerHost: defaultMaxConnsPerHost,
 	}
 	// Apply all functional options.
 	for _, opt := range opts {
@@ -87,7 +92,7 @@ func NewClient(host, username, password string, opts ...ClientOption) *Client {
 }
 
 func (c *Client) newHTTPClient() *http.Client {
-	return createHTTPClient(c.insecureSkipVerify, c.timeout)
+	return createHTTPClient(c.insecureSkipVerify, c.maxConnsPerHost, c.timeout)
 }
 
 // WithInsecureSkipVerify skips TLS certificate verification.
@@ -119,6 +124,20 @@ func WithMaxResponseSize(n int64) ClientOption {
 	}
 }
 
+// WithMaxConnsPerHost limits the connections open to one router. A request
+// over the limit waits for a free connection, and the wait counts against its
+// context and timeout. The default is 8; zero or a negative value removes the
+// limit. Clients with the same limit and certificate verification share it.
+//
+// A long-running command, such as a ping, holds a connection until it ends.
+// RouterOS accepts 20 sessions on a www service by default, counting every
+// program that talks to the router.
+func WithMaxConnsPerHost(n int) ClientOption {
+	return func(c *Client) {
+		c.maxConnsPerHost = max(n, 0)
+	}
+}
+
 // WithHTTPFallback makes the client retry a request over plain HTTP when the
 // HTTPS handshake fails, for example on a router whose www-ssl service has no
 // certificate. The retry sends the credentials and the request unencrypted,
@@ -130,7 +149,8 @@ func WithHTTPFallback(enabled bool) ClientOption {
 	}
 }
 
-// WithHTTPClient sets a custom http.Client, overriding InsecureSkipVerify and Timeout.
+// WithHTTPClient sets a custom http.Client, overriding InsecureSkipVerify,
+// Timeout and MaxConnsPerHost.
 // Use this for advanced HTTP configuration (custom transport, proxy, etc.).
 // It is the only way to send plain HTTP requests through a proxy.
 func WithHTTPClient(hc *http.Client) ClientOption {
